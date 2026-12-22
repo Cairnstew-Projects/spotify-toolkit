@@ -40,7 +40,12 @@ def _sample_track(track_id: str = "t1", name: str = "Instant Crush") -> dict:
 
 def _playback(uri: str = "spotify:track:t1", track_id: str = "t1", name: str = "Song", is_playing: bool = True) -> dict:
     return {
-        "device": {"name": "Kitchen", "type": "Computer", "volume_percent": 80},
+        "device": {
+            "id": "dev-kitchen",
+            "name": "Kitchen",
+            "type": "Computer",
+            "volume_percent": 80,
+        },
         "shuffle_state": True,
         "repeat_state": "context",
         "progress_ms": 12000,
@@ -55,6 +60,7 @@ class TestNowPlayingModel:
         assert snapshot.track.name == "Song"
         assert snapshot.is_playing is True
         assert snapshot.progress_ms == 12000
+        assert snapshot.device_id == "dev-kitchen"
         assert snapshot.device_name == "Kitchen"
         assert snapshot.volume_percent == 80
         assert snapshot.shuffle is True
@@ -64,6 +70,7 @@ class TestNowPlayingModel:
         data = NowPlaying.from_spotify(_playback()).to_dict()
         assert data["track"]["id"] == "t1"
         assert data["is_playing"] is True
+        assert data["device_id"] == "dev-kitchen"
         assert data["repeat"] == "context"
 
 

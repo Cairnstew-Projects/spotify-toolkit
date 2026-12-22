@@ -48,6 +48,30 @@ cp .env.example .env        # fill in SPOTIFY_CLIENT_ID etc.
 nix develop                # drops you into a shell with python + spotipy
 ```
 
+#### direnv + VS Code notebooks
+
+The repo includes `.envrc` (use `direnv allow` once) so entering the directory
+loads the Nix dev shell automatically:
+
+```bash
+direnv allow
+python -c 'import spotipy, ipykernel, jupyterlab'   # from the loaded shell
+```
+
+The dev shell includes the full notebook stack (`ipykernel`, `ipywidgets`,
+`jupyterlab`, `notebook`, `nbformat`, `nbconvert`, `pandas`, `matplotlib`).
+For VS Code:
+
+- Install the recommended extensions (`.vscode/extensions.json`):
+  `ms-python.python`, `ms-toolsai.jupyter`, `mkhl.direnv`.
+- `.vscode/settings.json` points the Python interpreter at the stable
+  `.direnv/python` link created by direnv; open `examples/feature_tour.ipynb`
+  and pick that interpreter/kernel.
+- Launch VS Code in the environment (`code .` from the direnv-loaded shell, or
+  with the direnv extension active) so terminal and notebook both see it.
+
+For the browser UI: `jupyter lab examples/feature_tour.ipynb`.
+
 ### Or plain pip
 
 ```bash
@@ -107,33 +131,295 @@ mgr.delete(p.id)
 
 ### Live playback (currently playing)
 
-Read what the authenticated user is playing right now — including the device,
-progress, shuffle and repeat state. Requires the `user-read-currently-playing`
-and `user-read-playback-state` scopes (already in the default scope set).
+Read what the authenticated user is playing right now — on **any** active
+device (phone, desktop app, Connect speaker), including the device, progress,
+shuffle/repeat state and the playback **context** (which playlist, album, or
+artist it is playing from). Requires the `user-read-currently-playing` and
+`user-read-playback-state` scopes (already in the default scope set).
 
 ```python
 snapshot = mgr.now_playing()          # NowPlaying | None (None = nothing playing)
 if snapshot:
     print(snapshot.track)             # "Instant Crush — Daft Punk"
-    print(snapshot.device_name)       # "Kitchen"
+    print(snapshot.device_name)       # "Kitchen" (or "iPhone", etc.)
     print(snapshot.is_playing, snapshot.progress_ms, snapshot.shuffle)
+    print(snapshot.context.type)      # "playlist" | "album" | "artist" | ...
+    print(snapshot.context.uri)       # "spotify:playlist:<id>"
+    print(snapshot.context_playlist_id)  # bare playlist id, or ""
     snapshot.to_dict()                # JSON-ready dict
 ```
 
-To *watch* it change live (Spotify has no push events; this polls):
+#### The full playlist that's playing
+
+The playback context identifies the playing playlist authoritatively, so no
+scanning of your library is needed:
 
 ```python
-from spotify_playlist_manager.player import watch_now_playing, blocks_until_change
+from spotify_playlist_manager.live import current_playlist, current_playlist_id
+
+playlist_id = current_playlist_id(mgr)       # "" if playing from an album/radio
+playlist = current_playlist(mgr)             # Playlist with every track loaded
+# or simply:
+playlist = mgr.current_playlist()
+
+if playlist:
+    print(playlist.name, len(playlist.tracks))
+    for i, track in enumerate(playlist.tracks, 1):
+        mark = "▶" if track.id == mgr.now_playing().track.id else " "
+        print(f"{mark}{i:>3}. {track}")
+```
+
+CLI:
+
+```bash
+python cli.py now                 # current track + device + playing-from context
+python cli.py now --playlist      # ...plus the full playlist with ▶ on the current track
+python cli.py now --watch         # poll for changes (track/device/shuffle/context)
+```
+
+#### Watching live changes
+
+Spotify has no push events, so the watcher polls:
+
+```python
+from spotify_playlist_manager.live import watch_now_playing, blocks_until_change
 
 for now in watch_now_playing(mgr, interval=3):
     if now is None:
         print("playback stopped")
     else:
-        print(now.track)
+        print(now.track, "on", now.device_name, "from", now.context.type)
 
 # Or block until the next track (useful for scripting):
 next_track = blocks_until_change(mgr, timeout=300)
 ```
+
+`watch_now_playing` yields only on changes — track, play/pause, device,
+shuffle/repeat, and playback context (e.g. switching playlists). Rate-limit
+(429) responses are retried without being mistaken for "playback stopped".
+The old `spotify_playlist_manager.player` import path still works as a
+compatibility shim.
+
+### Web app (NiceGUI)
+
+A small NiceGUI webapp rates the currently playing song from 1 to 10 and
+shows the current playlist:
+
+```bash
+python -m spotify_playlist_manager.webapp
+# or
+spotify-playlist-manager web
+# options: --host 127.0.0.1 --port 8080 --poll-interval 10 --no-browser
+```
+
+With direnv active, entering this repo auto-starts the web UI in the
+background via `scripts/webui.sh` (no duplicate instances; PID/log under
+`.direnv/`). Manage it manually with:
+
+```bash
+scripts/webui.sh start|stop|restart|status
+```
+
+It polls the library's live playback helpers (through the shared rate-limit
+guard) and pauses Spotify polling automatically after no page interaction
+(mouse/keyboard/touch) for 60 seconds (`--idle-timeout`, 0 disables), resuming
+when you interact again. Clicking a track in the current playlist selects it
+for rating and plays it *inside that playlist context* on the currently active
+Spotify device (using `PlaylistManager.play_playlist_track()` with the playlist
+`context_uri` + track offset, so the playlist stays active); you can also pick
+it to rate. The UI uses a dark theme with the current playlist in a scrollable
+pane to the right of the playback and rating panels. Rating
+a song again appends to its history; the global rating is the average of all
+submitted scores. The **Sync ratings** button reorders the current Spotify
+playlist from best average rating to worst, with unrated tracks kept below
+all rated tracks (ties preserve playlist order).
+
+Each rating event also records context metadata: UTC timestamp + epoch,
+previously observed song ids/tracks, the current playback snapshot (device,
+progress, shuffle/repeat, playback context), playlist id/name/owner/position,
+and the rating source.
+
+Ratings are stored in a clean, human-readable JSON database at
+`~/.local/share/spotify-playlist-manager/ratings.json` (override with
+`SPM_RATINGS_DB` or `--db`) keyed by Spotify track id:
+
+```json
+{
+  "version": 2,
+  "ratings": {
+    "4uLU6hMCjMI75M1A2tKUQC": {
+      "name": "Instant Crush",
+      "artists": ["Daft Punk"],
+      "album": "Random Access Memories",
+      "uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+      "duration_ms": 337000,
+      "rating": 7.5,
+      "history": [
+        {
+          "rating": 9,
+          "rated_at": "2026-12-20T12:00:00+00:00",
+          "metadata": {
+            "source": "webapp",
+            "rated_at_epoch": 1797818400.123,
+            "previous_track_id": "5W3cjX2J3tjhG8zb6u0qHn",
+            "previous_track_ids": ["5W3cjX2J3tjhG8zb6u0qHn"],
+            "playback": {"device_name": "Kitchen", "progress_ms": 42000},
+            "playlist": {"id": "...", "name": "Road Trip", "owner": "Sean"},
+            "playlist_position": 2
+          }
+        },
+        {"rating": 6, "rated_at": "2026-12-20T12:05:00+00:00", "metadata": {}}
+      ],
+      "rated_at": "2026-12-20T12:00:00+00:00",
+      "updated_at": "2026-12-20T12:05:00+00:00"
+    }
+  }
+}
+```
+
+The same sync is available from the CLI:
+
+```bash
+spotify-playlist-manager ratings list
+spotify-playlist-manager ratings sync <playlist>            # reorder on Spotify
+spotify-playlist-manager ratings sync <playlist> --dry-run  # preview order
+```
+
+### Spotify Soloist (optional headless client)
+
+Spotify Soloist is an official headless Spotify Connect player. Its binary is
+**not** vendored here (Spotify asks users to download official builds and not
+redistribute them; builds expire after 90 days):
+
+```bash
+# download official build from the Soloist docs, then:
+export SOLOIST_BINARY=/path/to/soloist
+spotify-playlist-manager soloist setup-api-key          # reads key from stdin/env
+spotify-playlist-manager soloist status
+spotify-playlist-manager soloist now --json
+```
+
+The Python library exposes `SoloistDevice` (start/stop daemon, discover the
+local WebSocket endpoint, `soloist ctl` wrappers, and conversion of Soloist
+`playback_state` to `NowPlaying`), plus `soloist_status`, `setup_api_key`, and
+`now_playing_from_soloist`. Control subcommands are also available via the CLI:
+`soloist play|pause|next|prev|seek|volume|shuffle|repeat|add-to-queue|activate|deactivate`.
+
+#### NixOS module / custom client
+
+`services.spotify-playlist-manager` can also configure Soloist and the web app
+as systemd services, and install a `spotify` wrapper combining Soloist + the
+playlist manager CLI + web UI:
+
+```nix
+services.spotify-playlist-manager = {
+  enable = true;
+  envFile = "/run/secrets/spotify.env";
+  customClient.enable = true;
+  soloist = {
+    enable = true;
+    binary = "/path/to/official/soloist";   # not vendored by Nix
+    deviceName = "Kitchen speaker";
+    apiKeyFile = "/run/secrets/soloist.env"; # contains SOLOIST_API_KEY=...
+  };
+  web.enable = true;
+  web.port = 8080;
+};
+```
+
+The wrapper is also exposed as the flake package `nix build .#spotify-client`.
+The Soloist daemon needs the user's audio session; set `soloist.user = "seanc"`
+for a system service, or leave it null for a systemd user service.
+
+### Home Manager module + Caelestia client replacement
+
+For desktop users (including Caelestia/Hyprland setups) the flake exposes a
+Home Manager module that installs the `spotify` client replacement, runs
+Soloist / the web UI / the MPRIS bridge as systemd user services, and can
+follow Caelestia's dynamic Material You palette:
+
+```nix
+inputs.spotify-playlist-manager.url = "github:Cairnstew/spotify-playlist-manager";
+
+imports = [ inputs.spotify-playlist-manager.homeManagerModules.default ];
+
+services.spotify-playlist-manager = {
+  enable = true;
+  envFile = config.age.secrets.spotify-env.path;   # SPOTIFY_* (never in the store)
+
+  soloist = {
+    enable = true;
+    binary = "/home/me/bin/soloist";               # official build, not vendored
+    # apiKeyFile = config.age.secrets.soloist-env.path; # SOLOIST_API_KEY=spak_...
+    deviceName = "Spm-Soloist";
+  };
+
+  web = {
+    enable = true;
+    host = "127.0.0.1";
+    port = 8080;
+    # Caelestia's stable dynamic-theme pointer (exported as CAELESTIA_THEME_FILE):
+    themeFile = "/home/me/.config/caelestia/theme/current.json";
+  };
+
+  # Expose the client as an MPRIS player so Caelestia's media card/bar can
+  # show and control it (using Soloist's local API when available).
+  mpris = {
+    enable = true;
+    backend = "auto";       # soloist when reachable, else Spotify Web API
+    identity = "Spotify";   # match Caelestia services.defaultPlayer
+  };
+
+  customClient = {
+    enable = true;          # installs the `spotify` wrapper
+    desktopEntry.enable = true;
+  };
+};
+```
+
+- The `spotify` wrapper (`nix/spotify-client.nix`) subcommands: `spotify`
+  (start web UI), `spotify open [url]`, `spotify mpris …`, `spotify cli …`,
+  `spotify soloist …`. The desktop entry launches the client replacement and
+  appears in Caelestia's launcher as "Spotify".
+- **Theming:** `web.themeFile` (or `SPM_THEME_FILE` / `CAELESTIA_THEME_FILE`
+  / the default Caelestia pointer) makes the NiceGUI page render with the
+  Caelestia palette; it is re-read on each page load, so switching wallpaper
+  or scheme and reloading picks up the new colours. Flat JSON themes with
+  `background`/`surface`/`primary`/`text`/`mode` also work.
+- **MPRIS:** `spotify-playlist-manager mpris` exposes
+  `org.mpris.MediaPlayer2.spotify_playlist_manager` with playback state,
+  metadata, position, shuffle/repeat/volume and transport controls. With
+  `backend = "auto"` it uses Soloist's local `ctl` when reachable (no Web API
+  quota), falling back to the Web API. Set Caelestia's
+  `my.programs.caelestia.ui.services.defaultPlayer = "Spotify"` (or rely on it
+  being the only player) to prefer it.
+- The NixOS module (`nixosModules.default`, `services.spotify-playlist-manager`)
+  remains available for system-level installs; the Home Manager module is the
+  recommended path for per-user desktop services.
+
+
+### Rate limits & personal quotas
+
+Spotify personal apps return `429` for both short-term rate limits (no
+`reason`) and personal quota errors (`error.reason == "QUOTA_EXCEEDED"`); both
+carry `Retry-After`, but quota cooldowns can be hours long. The guard records
+the reason and cooldown, stops hammering during a quota block, and the web UI
+shows a clear "personally quota exceeded — temporarily unavailable" message
+instead of failing silently.
+
+Every API call is paced by a `RateLimitGuard`. Managers built via
+`PlaylistManager.from_env()` / `from_credentials()` share one guard state file
+across processes (default
+`$XDG_STATE_HOME/spotify-playlist-manager/rate-limit.json`, override with
+`SPOTIFY_RATE_LIMIT_PATH`), so short-lived CLI or widget invocations cannot
+each start with a fresh budget and hammer the API. A 429's `Retry-After`
+cooldown is persisted there too, and Spotipy/urllib3 internal 429 retries are
+disabled (5xx retries remain) so the header reaches the guard instead of
+multiplying requests. The web app also caches the playing playlist while its
+context id is unchanged, polling only `/me/player` each refresh.
+
+Pass `rate_limit=RateLimitGuard(enabled=False)` to disable pacing, or
+construct `RateLimitGuard(state_path=...)` directly for a custom shared file.
 
 ### Streaming audio (Spotify Connect via librespot)
 
@@ -191,6 +477,7 @@ python cli.py add "My New Playlist" https://open.spotify.com/track/4uLU6hMCjMI75
 python cli.py remove "My New Playlist" spotify:track:4uLU6hMCjMI75M1A2tKUQC
 python cli.py export out.json          # every playlist + tracks as JSON
 python cli.py now                      # currently playing (or "nothing playing")
+python cli.py now --playlist           # ...plus the full playlist it's playing from
 python cli.py now --watch --interval 3 # print every track change, forever
 python cli.py now --json               # current playback as JSON
 python cli.py move <playlist> <from> <to>          # move by index
@@ -213,15 +500,26 @@ python cli.py stream transfer --name kitchen   # move playback to this device
 spotify_playlist_manager/
     auth.py      # authentication -> authenticated spotipy client
     client.py    # PlaylistManager — the high-level facade
-    models.py    # Playlist, Track, NowPlaying dataclasses (with to_dict() for JSON)
+    models.py    # Playlist, Track, NowPlaying, PlaybackContext (with to_dict() for JSON)
     export.py    # pull all playlists + tracks into JSON-ready structures
-    player.py    # watch_now_playing / blocks_until_change live-playback helpers
+    live.py      # live playback watcher + playing-playlist identification
+    player.py    # compatibility shim re-exporting live.py helpers
+    votes.py     # local SQLite vote store + vote-based playlist ordering
+    ratings.py   # atomic JSON rating history/average store + playlist sync
+    webapp.py    # NiceGUI song-rating web app
+    theme.py     # Caelestia/flat palette parsing + web CSS generation
+    mpris.py     # MPRIS D-Bus bridge (Soloist / Web API backends)
+    logging_config.py  # structured JSON logging with redaction
+    rate_limit.py      # 429/retry pacing guard (in-memory or shared file state)
     stream.py    # ConnectDevice (librespot) + Web-API playback control
+    soloist.py   # Spotify Soloist daemon/ctl wrapper + state conversion
     utils.py     # reference parsing + batching
     errors.py    # exception hierarchy
 tests/           # no-network unit tests
-cli.py           # small terminal tool exercising the wrapper
-flake.nix        # Nix dev shell
+cli.py           # small launcher -> spotify_playlist_manager.cli
+examples/        # runnable feature tour + in-memory fake Spotify client
+flake.nix        # Nix dev shell + packages
+nix/             # NixOS module, Home Manager module, package, and `spotify` custom-client wrapper
 pyproject.toml   # pip-installable package metadata
 ```
 
@@ -238,8 +536,19 @@ beyond the friendly surface. Suggested next steps:
 ## Tests
 
 ```bash
-pytest                              # offline unit tests (fast, no network)
-RUN_LIVE=1 pytest tests/test_export_integration.py -v   # live API: export all playlists
+python -m pytest                    # offline unit tests (fast, no network)
+RUN_LIVE=1 python -m pytest tests/test_export_integration.py -v   # live API: export all playlists
+```
+
+## Examples
+
+`examples/feature_tour.py` is a runnable tour of the library. It works offline
+against an in-memory fake Spotify client; pass `--live` to use real
+credentials (read-only unless `--allow-writes`).
+
+```bash
+nix develop --command python examples/feature_tour.py
+nix develop --command python examples/feature_tour.py --live
 ```
 
 ## License

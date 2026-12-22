@@ -1,0 +1,663 @@
+"""MPRIS bridge for the playlist manager / Spotify Soloist client.
+
+Caelestia's media card and bar (like most Linux desktops) consume MPRIS over
+D-Bus.  Spotify Soloist has a local WebSocket/``ctl`` API but no MPRIS, so
+this module exposes a playback state + control bridge on
+``org.mpris.MediaPlayer2.<instance>`` backed by either:
+
+* :class:`SoloistBackend` — local ``soloist ctl`` calls (no Web API quota use),
+* :class:`WebApiBackend` — Spotify Web API playback endpoints (fallback when
+  Soloist is not running).
+
+``dbus-next`` is imported lazily so the pure mapping helpers (and the rest of
+the package) work without D-Bus installed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import signal
+import time
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from .models import NowPlaying
+from .soloist import SoloistDevice, SoloistError
+
+_MPRIS_LOG = logging.getLogger("spotify_playlist_manager.mpris")
+
+MPRIS_OBJECT_PATH = "/org/mpris/MediaPlayer2"
+DEFAULT_BUS_NAME = "org.mpris.MediaPlayer2.spotify_playlist_manager"
+DEFAULT_IDENTITY = "Spotify"
+DEFAULT_DESKTOP_ENTRY = "spotify-playlist-manager"
+NO_TRACK_ID = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
+
+_SAFE_TRACK_CHARS = re.compile(r"[^A-Za-z0-9_]")
+
+
+class MprisError(Exception):
+    """Raised when the MPRIS bridge cannot start."""
+
+
+def track_object_path(track_id: str) -> str:
+    """Return a valid MPRIS ``mpris:trackid`` object path for a Spotify id."""
+    clean = _SAFE_TRACK_CHARS.sub("_", (track_id or "").strip())
+    if not clean:
+        return NO_TRACK_ID
+    # Object path elements cannot start with a digit; the `t` prefix also
+    # keeps the element non-empty for every Spotify base62 id.
+    return f"/com/spotify/track/t{clean}"
+
+
+def loop_status_from_repeat(repeat: str) -> str:
+    """Map Spotify repeat state to MPRIS ``LoopStatus``."""
+    value = (repeat or "off").strip().lower()
+    if value in ("track", "one"):
+        return "Track"
+    if value in ("context", "playlist", "all"):
+        return "Playlist"
+    return "None"
+
+
+def repeat_from_loop_status(loop_status: str) -> str:
+    """Map MPRIS ``LoopStatus`` back to Spotify repeat state."""
+    value = (loop_status or "None").strip().lower()
+    if value == "track":
+        return "track"
+    if value == "playlist":
+        return "context"
+    return "off"
+
+
+def build_metadata(now: NowPlaying | None) -> dict[str, tuple[str, Any]]:
+    """Build MPRIS metadata as ``{name: (dbus_signature, value)}`` pairs."""
+    if now is None:
+        return {"mpris:trackid": ("o", NO_TRACK_ID)}
+    track = now.track
+    metadata: dict[str, tuple[str, Any]] = {
+        "mpris:trackid": ("o", track_object_path(track.id)),
+    }
+    if track.name:
+        metadata["xesam:title"] = ("s", track.name)
+    if track.artists:
+        metadata["xesam:artist"] = ("as", list(track.artists))
+    if track.album:
+        metadata["xesam:album"] = ("s", track.album)
+    if track.duration_ms > 0:
+        metadata["mpris:length"] = ("x", int(track.duration_ms) * 1000)
+    if track.id:
+        metadata["xesam:url"] = ("s", f"https://open.spotify.com/track/{track.id}")
+    return metadata
+
+
+@dataclass(slots=True)
+class MprisState:
+    """Snapshot of the properties exposed through ``MediaPlayer2.Player``."""
+
+    playback_status: str = "Stopped"
+    loop_status: str = "None"
+    shuffle: bool = False
+    volume: float = 1.0
+    metadata: dict[str, tuple[str, Any]] = field(default_factory=dict)
+    position_ms: int = 0
+    duration_ms: int = 0
+    track_id: str = NO_TRACK_ID
+
+
+def state_from_now_playing(now: NowPlaying | None) -> MprisState:
+    """Convert a :class:`NowPlaying` snapshot into MPRIS state."""
+    if now is None:
+        return MprisState()
+    status = "Playing" if now.is_playing else "Paused"
+    volume = max(0, min(100, int(now.volume_percent or 0))) / 100.0
+    metadata = build_metadata(now)
+    return MprisState(
+        playback_status=status,
+        loop_status=loop_status_from_repeat(now.repeat),
+        shuffle=bool(now.shuffle),
+        volume=volume,
+        metadata=metadata,
+        position_ms=max(0, int(now.progress_ms or 0)),
+        duration_ms=max(0, int(now.track.duration_ms or 0)),
+        track_id=metadata["mpris:trackid"][1],
+    )
+
+
+class PlaybackBackend(Protocol):
+    """Playback state + controls backing the MPRIS service."""
+
+    def now_playing(self) -> NowPlaying | None: ...
+    def play(self, uri: str | None = None) -> None: ...
+    def pause(self) -> None: ...
+    def next(self) -> None: ...
+    def previous(self) -> None: ...
+    def seek(self, position_ms: int) -> None: ...
+    def set_volume(self, percent: int) -> None: ...
+    def set_shuffle(self, enabled: bool) -> None: ...
+    def set_repeat(self, mode: str) -> None: ...
+
+
+class SoloistBackend:
+    """Backend that talks to a local Spotify Soloist daemon via ``ctl``."""
+
+    def __init__(self, device: SoloistDevice):
+        self.device = device
+
+    def now_playing(self) -> NowPlaying | None:
+        return self.device.now_playing()
+
+    def play(self, uri: str | None = None) -> None:
+        self.device.play(uri)
+
+    def pause(self) -> None:
+        self.device.pause()
+
+    def next(self) -> None:
+        self.device.next_track()
+
+    def previous(self) -> None:
+        self.device.previous_track()
+
+    def seek(self, position_ms: int) -> None:
+        self.device.seek(position_ms)
+
+    def set_volume(self, percent: int) -> None:
+        self.device.set_volume(percent)
+
+    def set_shuffle(self, enabled: bool) -> None:
+        self.device.set_shuffle(enabled)
+
+    def set_repeat(self, mode: str) -> None:
+        self.device.set_repeat(mode)
+
+
+class WebApiBackend:
+    """Backend that drives the account's active Spotify Connect device."""
+
+    def __init__(self, manager: Any):
+        self.manager = manager
+
+    def now_playing(self) -> NowPlaying | None:
+        return self.manager.now_playing()
+
+    def play(self, uri: str | None = None) -> None:
+        client = self.manager.client
+        if not uri:
+            client.start_playback()
+        elif ":track:" in uri or uri.startswith("spotify:episode:"):
+            client.start_playback(uris=[uri])
+        else:
+            client.start_playback(context_uri=uri)
+
+    def pause(self) -> None:
+        self.manager.client.pause_playback()
+
+    def next(self) -> None:
+        self.manager.client.next_track()
+
+    def previous(self) -> None:
+        self.manager.client.previous_track()
+
+    def seek(self, position_ms: int) -> None:
+        self.manager.client.seek_track(max(0, int(position_ms)))
+
+    def set_volume(self, percent: int) -> None:
+        self.manager.client.volume(max(0, min(100, int(percent))))
+
+    def set_shuffle(self, enabled: bool) -> None:
+        self.manager.client.shuffle(bool(enabled))
+
+    def set_repeat(self, mode: str) -> None:
+        self.manager.client.repeat(mode)
+
+
+def soloist_reachable(device: SoloistDevice) -> bool:
+    """True when a Soloist daemon is running and answers ``ctl now``."""
+    try:
+        return device.playback_state() is not None
+    except SoloistError:
+        return False
+
+
+def choose_backend(
+    kind: str,
+    *,
+    soloist_device: SoloistDevice | None = None,
+    manager_factory: Any = None,
+) -> PlaybackBackend:
+    """Build the backend selected by ``auto`` / ``soloist`` / ``web``."""
+    kind = (kind or "auto").strip().lower()
+    if kind not in ("auto", "soloist", "web"):
+        raise MprisError(f"unknown MPRIS backend: {kind!r}")
+
+    device = soloist_device
+    if kind in ("auto", "soloist") and device is None:
+        device = SoloistDevice()
+
+    if kind == "soloist" or (kind == "auto" and device is not None and soloist_reachable(device)):
+        if device is None:  # pragma: no cover - defensive
+            raise MprisError("no Soloist device configured")
+        _MPRIS_LOG.info("MPRIS backend: soloist (%s)", device.data_path)
+        return SoloistBackend(device)
+
+    if manager_factory is None:
+        from .client import PlaylistManager
+
+        manager_factory = PlaylistManager.from_env
+    _MPRIS_LOG.info("MPRIS backend: Spotify Web API")
+    return WebApiBackend(manager_factory())
+
+
+class MprisController:
+    """Owns MPRIS state/controls; the D-Bus layer delegates to it."""
+
+    def __init__(
+        self,
+        backend: PlaybackBackend,
+        *,
+        identity: str = DEFAULT_IDENTITY,
+        desktop_entry: str = DEFAULT_DESKTOP_ENTRY,
+    ) -> None:
+        self.backend = backend
+        self.identity = identity or DEFAULT_IDENTITY
+        self.desktop_entry = desktop_entry or DEFAULT_DESKTOP_ENTRY
+        self.state = MprisState()
+        self.on_quit: Any = None
+        self._captured_at = time.monotonic()
+
+    # -- state ---------------------------------------------------------
+    def refresh(self) -> dict[str, Any]:
+        """Poll the backend; return changed Player properties (raw values)."""
+        try:
+            now = self.backend.now_playing()
+        except Exception as exc:  # noqa: BLE001 - keep serving stale state
+            _MPRIS_LOG.debug("MPRIS refresh failed: %s", exc)
+            return {}
+        new_state = state_from_now_playing(now)
+        old_state = self.state
+        self.state = new_state
+        self._captured_at = time.monotonic()
+
+        changed: dict[str, Any] = {}
+        for name, attr in (
+            ("PlaybackStatus", "playback_status"),
+            ("LoopStatus", "loop_status"),
+            ("Shuffle", "shuffle"),
+            ("Volume", "volume"),
+            ("Metadata", "metadata"),
+        ):
+            if getattr(new_state, attr) != getattr(old_state, attr):
+                changed[name] = getattr(new_state, attr)
+        return changed
+
+    def current_position_us(self) -> int:
+        """Position in microseconds, extrapolated while playing."""
+        position_ms = max(0, int(self.state.position_ms))
+        if self.state.playback_status == "Playing":
+            elapsed_ms = (time.monotonic() - self._captured_at) * 1000.0
+            position_ms += int(elapsed_ms)
+        if self.state.duration_ms > 0:
+            position_ms = min(position_ms, self.state.duration_ms)
+        return int(position_ms * 1000)
+
+    # -- controls ------------------------------------------------------
+    def _call(self, fn: Any, *args: Any) -> Any:
+        try:
+            result = fn(*args)
+        except Exception as exc:  # noqa: BLE001 - never kill the bridge
+            _MPRIS_LOG.warning("MPRIS control %s failed: %s", getattr(fn, "__name__", fn), exc)
+            return None
+        self.refresh()
+        return result
+
+    def play(self, uri: str | None = None) -> None:
+        self._call(self.backend.play, uri)
+
+    def pause(self) -> None:
+        self._call(self.backend.pause)
+
+    def play_pause(self) -> None:
+        if self.state.playback_status == "Playing":
+            self.pause()
+        else:
+            self.play()
+
+    def stop(self) -> None:
+        self._call(self.backend.pause)
+
+    def next(self) -> None:
+        self._call(self.backend.next)
+
+    def previous(self) -> None:
+        self._call(self.backend.previous)
+
+    def seek(self, offset_us: int) -> int:
+        target_ms = max(0, (self.current_position_us() + int(offset_us)) // 1000)
+        self._call(self.backend.seek, target_ms)
+        return self.current_position_us()
+
+    def set_position(self, track_id: str, position_us: int) -> None:
+        if track_id not in ("", NO_TRACK_ID, self.state.track_id):
+            return
+        self._call(self.backend.seek, max(0, int(position_us) // 1000))
+
+    def set_volume(self, value: float) -> None:
+        percent = int(round(max(0.0, min(1.0, float(value))) * 100))
+        self._call(self.backend.set_volume, percent)
+
+    def set_shuffle(self, value: bool) -> None:
+        self._call(self.backend.set_shuffle, bool(value))
+
+    def set_loop_status(self, value: str) -> None:
+        self._call(self.backend.set_repeat, repeat_from_loop_status(value))
+
+    def open_uri(self, uri: str) -> None:
+        self._call(self.backend.play, uri)
+
+    def request_quit(self) -> None:
+        if callable(self.on_quit):
+            self.on_quit()
+
+
+def _interface_classes() -> tuple[type, type]:
+    """Define the dbus-next ServiceInterface classes lazily."""
+    try:
+        from dbus_next import Variant
+        from dbus_next.constants import PropertyAccess
+        from dbus_next.service import ServiceInterface, dbus_property, method, signal
+    except ImportError as exc:  # pragma: no cover - dependency guard
+        raise MprisError(
+            "dbus-next is required for MPRIS support. Install the "
+            "'dbus-next' Python package (included in the Nix package/dev shell)."
+        ) from exc
+
+    class MediaPlayer2Interface(ServiceInterface):
+        def __init__(self, controller: MprisController) -> None:
+            super().__init__("org.mpris.MediaPlayer2")
+            self._c = controller
+
+        @method(name="Raise")
+        def raise_(self):
+            return None
+
+        @method(name="Quit")
+        def quit_(self):
+            self._c.request_quit()
+            return None
+
+        @dbus_property(access=PropertyAccess.READ, name="CanQuit")
+        def can_quit(self) -> "b":
+            return True
+
+        @dbus_property(access=PropertyAccess.READ, name="CanRaise")
+        def can_raise(self) -> "b":
+            return False
+
+        @dbus_property(access=PropertyAccess.READ, name="HasTrackList")
+        def has_track_list(self) -> "b":
+            return False
+
+        @dbus_property(access=PropertyAccess.READ, name="Identity")
+        def identity(self) -> "s":
+            return self._c.identity
+
+        @dbus_property(access=PropertyAccess.READ, name="DesktopEntry")
+        def desktop_entry(self) -> "s":
+            return self._c.desktop_entry
+
+        @dbus_property(access=PropertyAccess.READ, name="SupportedUriSchemes")
+        def supported_uri_schemes(self) -> "as":
+            return ["spotify"]
+
+        @dbus_property(access=PropertyAccess.READ, name="SupportedMimeTypes")
+        def supported_mime_types(self) -> "as":
+            return []
+
+    class PlayerInterface(ServiceInterface):
+        def __init__(self, controller: MprisController) -> None:
+            super().__init__("org.mpris.MediaPlayer2.Player")
+            self._c = controller
+
+        def metadata_variants(self) -> dict[str, Any]:
+            return {
+                key: Variant(sig, value)
+                for key, (sig, value) in self._c.state.metadata.items()
+            }
+
+        @method(name="Next")
+        def next_(self):
+            self._c.next()
+            return None
+
+        @method(name="Previous")
+        def previous_(self):
+            self._c.previous()
+            return None
+
+        @method(name="Pause")
+        def pause_(self):
+            self._c.pause()
+            return None
+
+        @method(name="PlayPause")
+        def play_pause_(self):
+            self._c.play_pause()
+            return None
+
+        @method(name="Stop")
+        def stop_(self):
+            self._c.stop()
+            return None
+
+        @method(name="Play")
+        def play_(self):
+            self._c.play()
+            return None
+
+        @method(name="Seek")
+        def seek_(self, offset: "x"):
+            position = self._c.seek(offset)
+            self.seeked(position)
+            return None
+
+        @method(name="SetPosition")
+        def set_position_(self, track_id: "o", position: "x"):
+            self._c.set_position(str(track_id), int(position))
+            return None
+
+        @method(name="OpenUri")
+        def open_uri_(self, uri: "s"):
+            self._c.open_uri(str(uri))
+            return None
+
+        @signal(name="Seeked")
+        def seeked(self, position: "x") -> "x":
+            return position
+
+        @dbus_property(access=PropertyAccess.READ, name="PlaybackStatus")
+        def playback_status(self) -> "s":
+            return self._c.state.playback_status
+
+        @dbus_property(access=PropertyAccess.READWRITE, name="LoopStatus")
+        def loop_status(self) -> "s":
+            return self._c.state.loop_status
+
+        @loop_status.setter
+        def loop_status(self, value: "s"):
+            self._c.set_loop_status(str(value))
+
+        @dbus_property(access=PropertyAccess.READWRITE, name="Rate")
+        def rate(self) -> "d":
+            return 1.0
+
+        @rate.setter
+        def rate(self, value: "d"):
+            return None
+
+        @dbus_property(access=PropertyAccess.READWRITE, name="Shuffle")
+        def shuffle(self) -> "b":
+            return self._c.state.shuffle
+
+        @shuffle.setter
+        def shuffle(self, value: "b"):
+            self._c.set_shuffle(bool(value))
+
+        @dbus_property(access=PropertyAccess.READ, name="Metadata")
+        def metadata(self) -> "a{sv}":
+            return self.metadata_variants()
+
+        @dbus_property(access=PropertyAccess.READWRITE, name="Volume")
+        def volume(self) -> "d":
+            return self._c.state.volume
+
+        @volume.setter
+        def volume(self, value: "d"):
+            self._c.set_volume(float(value))
+
+        @dbus_property(access=PropertyAccess.READ, name="Position")
+        def position(self) -> "x":
+            return self._c.current_position_us()
+
+        @dbus_property(access=PropertyAccess.READ, name="MinimumRate")
+        def minimum_rate(self) -> "d":
+            return 1.0
+
+        @dbus_property(access=PropertyAccess.READ, name="MaximumRate")
+        def maximum_rate(self) -> "d":
+            return 1.0
+
+        @dbus_property(access=PropertyAccess.READ, name="CanGoNext")
+        def can_go_next(self) -> "b":
+            return True
+
+        @dbus_property(access=PropertyAccess.READ, name="CanGoPrevious")
+        def can_go_previous(self) -> "b":
+            return True
+
+        @dbus_property(access=PropertyAccess.READ, name="CanPlay")
+        def can_play(self) -> "b":
+            return True
+
+        @dbus_property(access=PropertyAccess.READ, name="CanPause")
+        def can_pause(self) -> "b":
+            return True
+
+        @dbus_property(access=PropertyAccess.READ, name="CanSeek")
+        def can_seek(self) -> "b":
+            return True
+
+        @dbus_property(access=PropertyAccess.READ, name="CanControl")
+        def can_control(self) -> "b":
+            return True
+
+    return MediaPlayer2Interface, PlayerInterface
+
+
+class MprisBridge:
+    """Expose a :class:`MprisController` as an MPRIS player on the session bus."""
+
+    def __init__(
+        self,
+        controller: MprisController,
+        *,
+        bus_name: str = DEFAULT_BUS_NAME,
+        interval: float = 1.0,
+    ) -> None:
+        self.controller = controller
+        self.bus_name = bus_name
+        self.interval = max(0.1, float(interval))
+
+    async def run(self) -> None:
+        try:
+            from dbus_next.aio import MessageBus
+            from dbus_next.constants import BusType, NameFlag
+        except ImportError as exc:  # pragma: no cover
+            raise MprisError(
+                "dbus-next is required for MPRIS support."
+            ) from exc
+
+        mpris_cls, player_cls = _interface_classes()
+        player_iface = player_cls(self.controller)
+        mpris_iface = mpris_cls(self.controller)
+
+        await asyncio.to_thread(self.controller.refresh)
+
+        bus = await MessageBus(bus_type=BusType.SESSION).connect()
+        bus.export(MPRIS_OBJECT_PATH, mpris_iface)
+        bus.export(MPRIS_OBJECT_PATH, player_iface)
+
+        stop_event = asyncio.Event()
+        self.controller.on_quit = stop_event.set
+
+        # Only own the well-known MPRIS name while there is active playback
+        # (playing or paused).  Desktop shells enumerate MPRIS players by bus
+        # name; a permanently visible idle player would shadow other players
+        # (e.g. Caelestia's media card picking Spotify over a video player).
+        name_owned = False
+
+        async def sync_name() -> None:
+            nonlocal name_owned
+            active = self.controller.state.playback_status != "Stopped"
+            if active and not name_owned:
+                await bus.request_name(
+                    self.bus_name,
+                    NameFlag.REPLACE_EXISTING | NameFlag.ALLOW_REPLACEMENT,
+                )
+                name_owned = True
+                _MPRIS_LOG.info(
+                    "MPRIS bridge on %s (%s)", self.bus_name, self.controller.identity
+                )
+            elif not active and name_owned:
+                await bus.release_name(self.bus_name)
+                name_owned = False
+
+        await sync_name()
+
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except (NotImplementedError, RuntimeError):
+                pass
+
+        async def poll() -> None:
+            while not stop_event.is_set():
+                await asyncio.sleep(self.interval)
+                changed = await asyncio.to_thread(self.controller.refresh)
+                await sync_name()
+                if changed:
+                    self._emit_changes(player_iface, changed)
+
+        poll_task = asyncio.ensure_future(poll())
+        try:
+            await stop_event.wait()
+        finally:
+            poll_task.cancel()
+            bus.disconnect()
+
+    def _emit_changes(self, player_iface: Any, changed: dict[str, Any]) -> None:
+        values: dict[str, Any] = {}
+        for name, value in changed.items():
+            if name == "Metadata":
+                values[name] = player_iface.metadata_variants()
+            else:
+                values[name] = value
+        player_iface.emit_properties_changed(values)
+
+
+def run_mpris(
+    backend: PlaybackBackend,
+    *,
+    identity: str = DEFAULT_IDENTITY,
+    desktop_entry: str = DEFAULT_DESKTOP_ENTRY,
+    bus_name: str = DEFAULT_BUS_NAME,
+    interval: float = 1.0,
+) -> None:
+    """Run the MPRIS bridge until SIGINT/SIGTERM or a D-Bus Quit call."""
+    controller = MprisController(
+        backend, identity=identity, desktop_entry=desktop_entry
+    )
+    bridge = MprisBridge(controller, bus_name=bus_name, interval=interval)
+    asyncio.run(bridge.run())

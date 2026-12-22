@@ -20,12 +20,15 @@ dist/
 htmlcov/
 test-cache.json
 
-# Nix
+# Nix / direnv
 result
 result-*
+.direnv/
 
 # Editor / OS
 .idea/
-.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
 *.swp
 .DS_Store

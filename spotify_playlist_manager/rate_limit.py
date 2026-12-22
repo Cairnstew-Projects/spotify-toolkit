@@ -8,15 +8,24 @@ retries internally a few times (its ``retries`` / ``status_retries``
 parameters, backoff courtesy of urllib3), then raises
 :class:`~spotipy.exceptions.SpotifyException` with ``http_status == 429``.
 
-The problem this module solves is a long-running *polling* consumer — the
-waybar now-playing widget polls ``/v1/me/player`` every few seconds, and when
-a 429 happens the widget:
+The problem this module solves is a long-running *polling* consumer — e.g. a
+status widget or the live watcher polling ``/v1/me/player`` every few seconds,
+and when a 429 happens the consumer:
 
 * wastes the whole ``Retry-After`` duration inside spotipy's retry logic
   (printing "Your application has reached a rate/request limit..."),
-* then still raises, so waybar gets no output,
-* and multiple stuck ``exec`` instances pile up because the old process hangs
+* then still raises, so the consumer gets no output,
+* and multiple stuck polling instances pile up because the old process hangs
   on retries while the next poll spawns another one.
+
+The rate limit is enforced per Spotify *application*, not per Python process,
+so short-lived commands sharing the same account must share the budget too.
+A widget that spawns a fresh ``spotify-playlist-manager`` process every few
+seconds would otherwise start with an empty window and an empty cooldown on
+every invocation and keep hitting the API.  The guard therefore supports a
+JSON-backed state file shared across processes (with an advisory file lock
+around every read-modify-write), while still offering an in-memory mode for
+tests and isolated callers.
 
 :class:`RateLimitGuard` sits in front of every API call and applies two cheap
 preventive measures instead:
@@ -27,24 +36,42 @@ preventive measures instead:
 2. **Backoff** — ``record_429(retry_after)`` remembers ``Retry-After`` from a
    429 response (falling back to exponential backoff when the header is
    absent) and holds ``acquire()`` until the cooldown expires, so the next
-   call — and every caller after it, including new waybar instances — waits
-   instead of hammering again.
+   call — and every caller after it, including new processes — waits instead
+   of hammering again.
 
-The guard is thread-safe (backed by a ``threading.Condition``) and can be
-disabled entirely (``enabled=False``) or tuned to a more conservative rate.
+The guard is thread-safe (thread lock plus, in shared mode, ``fcntl.flock``
+across processes) and can be disabled entirely (``enabled=False``) or tuned to
+a more conservative rate.  Use :meth:`RateLimitGuard.from_env` (or pass
+``state_path=...``) to enable the shared state file.
 """
 from __future__ import annotations
 
+import json
 import logging
+import math
+import os
+import tempfile
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
-from typing import Mapping
+from pathlib import Path
+from typing import Any, Callable, Mapping, Protocol, TypeVar
 
 from .logging_config import log_event
 
+try:  # POSIX advisory locking (Linux/macOS); no-op fallback elsewhere.
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms only
+    fcntl = None  # type: ignore[assignment]
+
 _RATE_LIMIT_LOG = logging.getLogger("spotify_playlist_manager.rate_limit")
+
+_T = TypeVar("_T")
+
+ENV_RATE_LIMIT_PATH = "SPOTIFY_RATE_LIMIT_PATH"
+DEFAULT_STATE_FILENAME = "rate-limit.json"
 
 # Spotify's documented rate-limit shape for user-scoped routes: N requests per
 # rolling W-second window.  The window shape mirrors what the API actually
@@ -106,6 +133,223 @@ def _now_utc():
     return datetime.now(timezone.utc)
 
 
+def disable_429_retries(client: Any) -> None:
+    """Stop urllib3/spotipy from retrying HTTP 429s internally.
+
+    urllib3 retries ``429`` whenever a ``Retry-After`` header is present (even
+    if 429 is absent from ``status_forcelist``), which sleeps through the
+    cooldown and hides the response headers from our guard.  Clear both knobs
+    on every session adapter so the 429 reaches ``_ApiProxy`` immediately.
+    """
+    session = getattr(client, "_session", None)
+    adapters = getattr(session, "adapters", None)
+    if not isinstance(adapters, dict):
+        return
+    for adapter in adapters.values():
+        retry = getattr(adapter, "max_retries", None)
+        if retry is None:
+            continue
+        if hasattr(retry, "respect_retry_after_header"):
+            try:
+                retry.respect_retry_after_header = False
+            except (AttributeError, TypeError):
+                pass
+        if hasattr(retry, "status_forcelist"):
+            try:
+                retry.status_forcelist = tuple(
+                    status for status in (retry.status_forcelist or ())
+                    if status != 429
+                )
+            except (AttributeError, TypeError):
+                pass
+
+
+def default_state_path() -> Path:
+    """Return the shared rate-limit state file path.
+
+    ``SPOTIFY_RATE_LIMIT_PATH`` overrides the location.  Otherwise the file
+    lives under ``$XDG_STATE_HOME/spotify-playlist-manager/`` (falling back to
+    ``~/.local/state``), alongside the CLI logs but outside the repo so every
+    process for this user shares one budget regardless of its working
+    directory.
+    """
+    override = os.environ.get(ENV_RATE_LIMIT_PATH, "").strip()
+    if override:
+        return Path(override).expanduser()
+    base = os.environ.get("XDG_STATE_HOME", "").strip()
+    if not base:
+        base = os.path.join(os.path.expanduser("~"), ".local", "state")
+    return Path(base) / "spotify-playlist-manager" / DEFAULT_STATE_FILENAME
+
+
+def _finite_float(value: Any) -> float | None:
+    """Coerce *value* to a finite float, or None if it is invalid."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+@dataclass
+class _RateLimitState:
+    """Mutable rate-limit snapshot loaded from a store transaction."""
+
+    timestamps: deque[float] = field(default_factory=deque)
+    cooldown_until: float = 0.0
+    retry_after: float = 0.0
+    consecutive_429s: int = 0
+    reason: str = ""
+
+    def prune(self, now: float, window_seconds: float) -> None:
+        while self.timestamps and now - self.timestamps[0] >= window_seconds:
+            self.timestamps.popleft()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "timestamps": list(self.timestamps),
+            "cooldown_until": self.cooldown_until,
+            "retry_after": self.retry_after,
+            "consecutive_429s": self.consecutive_429s,
+            "reason": self.reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "_RateLimitState":
+        raw_timestamps = data.get("timestamps", [])
+        timestamps = (
+            deque(
+                ts
+                for ts in (_finite_float(item) for item in raw_timestamps)
+                if ts is not None
+            )
+            if isinstance(raw_timestamps, list)
+            else deque()
+        )
+        try:
+            consecutive = max(0, int(data.get("consecutive_429s", 0)))
+        except (TypeError, ValueError):
+            consecutive = 0
+        return cls(
+            timestamps=timestamps,
+            cooldown_until=_finite_float(data.get("cooldown_until")) or 0.0,
+            retry_after=_finite_float(data.get("retry_after")) or 0.0,
+            consecutive_429s=consecutive,
+            reason=str(data.get("reason") or ""),
+        )
+
+
+class _RateLimitStore(Protocol):
+    """Atomic read-modify-write storage for :class:`_RateLimitState`."""
+
+    def transaction(self, fn: Callable[[_RateLimitState], _T]) -> _T: ...
+
+
+class _InMemoryStore:
+    """Process-local state protected by a thread lock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.state = _RateLimitState()
+
+    def transaction(self, fn: Callable[[_RateLimitState], _T]) -> _T:
+        with self._lock:
+            return fn(self.state)
+
+
+class _FileStore:
+    """Cross-process state file guarded by an advisory lock.
+
+    The lock lives in a sibling ``.lock`` file so the state file itself can
+    be replaced atomically (write temp + ``os.replace``) without changing the
+    inode other processes are synchronising on.  If the filesystem is not
+    usable, the store degrades to a process-local state instead of breaking
+    API calls.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.lock_path = Path(f"{self.path}.lock")
+        self._thread_lock = threading.Lock()
+        self._fallback = _InMemoryStore()
+
+    def transaction(self, fn: Callable[[_RateLimitState], _T]) -> _T:
+        with self._thread_lock:
+            if fcntl is None:
+                return self._fallback.transaction(fn)
+            try:
+                return self._transaction_locked(fn)
+            except OSError as exc:
+                log_event(
+                    _RATE_LIMIT_LOG,
+                    "rate_limit.state_io_error",
+                    path=str(self.path),
+                    error=str(exc),
+                )
+                return self._fallback.transaction(fn)
+
+    def _transaction_locked(self, fn: Callable[[_RateLimitState], _T]) -> _T:
+        parent = self.path.parent
+        if not parent.exists():
+            parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(parent, 0o700)
+            except OSError:
+                pass
+        lock_fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(lock_fd, "a+", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                state = self._load()
+                result = fn(state)
+                try:
+                    self._save(state)
+                except OSError as exc:
+                    log_event(
+                        _RATE_LIMIT_LOG,
+                        "rate_limit.state_write_error",
+                        path=str(self.path),
+                        error=str(exc),
+                    )
+                return result
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def _load(self) -> _RateLimitState:
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return _RateLimitState()
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            log_event(
+                _RATE_LIMIT_LOG, "rate_limit.state_corrupt", path=str(self.path)
+            )
+            return _RateLimitState()
+        if not isinstance(data, dict):
+            return _RateLimitState()
+        return _RateLimitState.from_dict(data)
+
+    def _save(self, state: _RateLimitState) -> None:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".rate-limit-", suffix=".tmp", dir=str(self.path.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(state.to_dict(), handle, sort_keys=True, separators=(",", ":"))
+                handle.flush()
+            os.chmod(tmp_name, 0o600)
+            os.replace(tmp_name, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+
 class RateLimitGuard:
     """Pace Spotify API calls and back off after a 429.
 
@@ -125,6 +369,10 @@ class RateLimitGuard:
         header.  Doubles on every consecutive 429.
     max_backoff:
         Cap on the exponential backoff.
+    state_path:
+        Optional path to a JSON state file shared across processes.  When
+        None (default), state is kept in memory for this guard/process only.
+        Use :meth:`from_env` to get a shared guard at the default location.
     """
 
     def __init__(
@@ -134,18 +382,42 @@ class RateLimitGuard:
         window_seconds: float = DEFAULT_WINDOW_SECONDS,
         base_backoff: float = DEFAULT_BASE_BACKOFF,
         max_backoff: float = DEFAULT_MAX_BACKOFF,
+        state_path: str | os.PathLike[str] | None = None,
     ) -> None:
         self._enabled = bool(enabled)
         self._requests_per_window = max(1, int(requests_per_window))
         self._window_seconds = max(0.1, float(window_seconds))
         self._base_backoff = max(0.0, float(base_backoff))
         self._max_backoff = max(self._base_backoff, float(max_backoff))
+        self._state_path = (
+            Path(state_path).expanduser() if state_path is not None else None
+        )
 
-        self._timestamps: deque[float] = deque()
-        self._condition = threading.Condition()
-        self._cooldown_until = 0.0
-        self._retry_after = 0.0
-        self._consecutive_429s = 0
+        if self._state_path is not None:
+            self._store: _RateLimitStore = _FileStore(self._state_path)
+            # Kept for backwards-compatible introspection; shared state lives
+            # in the file and is loaded per transaction.
+            self._timestamps: deque[float] = deque()
+        else:
+            memory = _InMemoryStore()
+            self._store = memory
+            self._timestamps = memory.state.timestamps
+
+    @classmethod
+    def from_env(cls, **kwargs: Any) -> "RateLimitGuard":
+        """Build a guard backed by the user-wide shared state file."""
+        kwargs.setdefault("state_path", default_state_path())
+        return cls(**kwargs)
+
+    @property
+    def state_path(self) -> Path | None:
+        """Path of the shared state file, or None for in-memory guards."""
+        return self._state_path
+
+    @property
+    def shared(self) -> bool:
+        """Whether this guard shares pacing/cooldown state across processes."""
+        return self._state_path is not None
 
     # -- Read-only introspection -------------------------------------------
 
@@ -169,12 +441,22 @@ class RateLimitGuard:
     @property
     def retry_after(self) -> float:
         """Seconds of cooldown imposed by the most recent 429 (0 if none)."""
-        return self._retry_after
+        return float(self._store.transaction(lambda state: state.retry_after))
 
     @property
     def cooldown_remaining(self) -> float:
         """Seconds until the current 429 cooldown expires (0 if none)."""
-        return max(self._cooldown_until - time.monotonic(), 0.0)
+        now = time.time()
+        return float(
+            self._store.transaction(
+                lambda state: max(state.cooldown_until - now, 0.0)
+            )
+        )
+
+    @property
+    def limit_reason(self) -> str:
+        """Response ``reason`` for the last 429 (``"QUOTA_EXCEEDED"`` or "")."""
+        return str(self._store.transaction(lambda state: state.reason))
 
     # -- The API ------------------------------------------------------------
 
@@ -186,25 +468,27 @@ class RateLimitGuard:
         * the sliding-window rate (no more than ``requests_per_window`` calls
           in the last ``window_seconds``), and
         * any cooldown left over from a recorded 429.
+
+        In shared mode the check-and-record happens atomically under the file
+        lock, so concurrent processes cannot both claim the last free slot.
         """
         if not self._enabled:
             return
-        with self._condition:
-            while True:
-                now = time.monotonic()
-                if now < self._cooldown_until:
-                    wait = self._cooldown_until - now
-                else:
-                    self._prune(now)
-                    if len(self._timestamps) < self._requests_per_window:
-                        self._timestamps.append(now)
-                        return
-                    # Window is full: wait until the oldest request rolls off
-                    # (that is when a slot frees up).
-                    wait = self._window_seconds - (now - self._timestamps[0])
-                self._condition.wait(max(wait, 0.001))
+        while True:
+            now = time.time()
+            acquired, wait = self._store.transaction(
+                lambda state: self._try_acquire(state, now)
+            )
+            if acquired:
+                return
+            time.sleep(max(wait, 0.001))
 
-    def record_429(self, retry_after: float | None = None) -> None:
+    def record_429(
+        self,
+        retry_after: float | None = None,
+        *,
+        reason: str | None = None,
+    ) -> None:
         """Record a 429 so :meth:`acquire` backs off before the next call.
 
         Parameters
@@ -214,45 +498,73 @@ class RateLimitGuard:
             When None/<=0, an exponential backoff based on the number of
             consecutive 429s is used instead (``base_backoff * 2**n``,
             capped at ``max_backoff``).
+        reason:
+            Optional response-body ``error.reason``; Spotify uses
+            ``"QUOTA_EXCEEDED"`` to distinguish a personal-app quota error
+            from an ordinary rate limit (which has no reason).
         """
         if not self._enabled:
             return
-        self._consecutive_429s += 1
-        if retry_after is not None and retry_after > 0:
-            delay = max(float(retry_after), 0.1)
-        else:
-            delay = min(
-                self._base_backoff * (2 ** (self._consecutive_429s - 1)),
-                self._max_backoff,
-            )
-        self._retry_after = delay
-        with self._condition:
-            self._cooldown_until = time.monotonic() + delay
-            self._condition.notify_all()
+        now = time.time()
+
+        def update(state: _RateLimitState) -> tuple[float, int, str]:
+            state.consecutive_429s += 1
+            if retry_after is not None and retry_after > 0:
+                delay = max(float(retry_after), 0.1)
+            else:
+                delay = min(
+                    self._base_backoff * (2 ** (state.consecutive_429s - 1)),
+                    self._max_backoff,
+                )
+            state.retry_after = delay
+            state.reason = str(reason or "")
+            # Never shorten a cooldown another caller already set.
+            state.cooldown_until = max(state.cooldown_until, now + delay)
+            return delay, state.consecutive_429s, state.reason
+
+        delay, consecutive, stored_reason = self._store.transaction(update)
+        quota = stored_reason == "QUOTA_EXCEEDED"
         log_event(
             _RATE_LIMIT_LOG,
-            "rate_limit.rate_limited",
+            "rate_limit.quota_exceeded" if quota else "rate_limit.rate_limited",
             http_status=429,
             retry_after=round(delay, 3),
-            consecutive_429s=self._consecutive_429s,
+            consecutive_429s=consecutive,
+            reason=stored_reason or None,
         )
 
     def record_success(self) -> None:
         """Reset the consecutive-429 counter (exponential backoff restarts)."""
-        self._consecutive_429s = 0
+        if not self._enabled:
+            return
+
+        def reset(state: _RateLimitState) -> None:
+            state.consecutive_429s = 0
+            state.reason = ""
+
+        self._store.transaction(reset)
 
     # -- Internals ------------------------------------------------------------
 
-    def _prune(self, now: float) -> None:
-        """Drop timestamps that have fallen out of the sliding window."""
-        window = self._window_seconds
-        while self._timestamps and now - self._timestamps[0] >= window:
-            self._timestamps.popleft()
+    def _try_acquire(
+        self, state: _RateLimitState, now: float
+    ) -> tuple[bool, float]:
+        """Claim one slot in *state*, or return ``(False, wait_seconds)``."""
+        state.prune(now, self._window_seconds)
+        if now < state.cooldown_until:
+            return False, state.cooldown_until - now
+        if len(state.timestamps) >= self._requests_per_window:
+            # Window is full: wait until the oldest request rolls off.
+            wait = self._window_seconds - (now - state.timestamps[0])
+            return False, wait
+        state.timestamps.append(now)
+        return True, 0.0
 
     def __repr__(self) -> str:
+        mode = f" shared={self._state_path}" if self._state_path else ""
         return (
             f"<RateLimitGuard enabled={self._enabled} "
             f"rate={self.rate_per_second:.2f}/s "
-            f"({self._requests_per_window}/{self._window_seconds:.0f}s) "
+            f"({self._requests_per_window}/{self._window_seconds:.0f}s){mode} "
             f"cooldown={self.cooldown_remaining:.1f}s>"
         )

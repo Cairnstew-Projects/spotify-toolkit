@@ -90,6 +90,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--watch", action="store_true", help="keep polling and print every change")
     p.add_argument("--interval", type=float, default=5.0, help="seconds between polls when --watch")
     p.add_argument("--json", action="store_true", help="print the snapshot as JSON")
+    p.add_argument(
+        "--playlist",
+        action="store_true",
+        help="also show the full playlist currently playing (from playback context)",
+    )
     p.set_defaults(func=cmd_now)
 
     p = sub.add_parser("move", help="move a track to a new position by index")
@@ -133,19 +138,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--volume", type=int, default=None, help="volume 0-100 for volume action")
     p.set_defaults(func=cmd_stream)
 
-    # -- waybar ----------------------------------------------------------
-    p = sub.add_parser("waybar", help="waybar custom-module helpers (now playing / upvote button)")
-    waybar_sub = p.add_subparsers(dest="waybar_action", required=True)
-
-    w = waybar_sub.add_parser("now", help="emit now-playing waybar JSON (exec mode)")
-    w.add_argument("--json", action="store_true", help="print waybar-compatible JSON; otherwise a human-readable line")
-    w.set_defaults(func=cmd_waybar_now)
-
-    w = waybar_sub.add_parser("upvote", help="waybar upvote button helper")
-    w.add_argument("--json", action="store_true", help="emit waybar JSON (exec mode); without it, upvote and print the result (on-click mode)")
-    w.add_argument("--playlist", default="", help="playlist id/URI/URL to vote in (default: auto-detect from now playing)")
-    w.set_defaults(func=cmd_waybar_upvote)
-
     # -- votes -----------------------------------------------------------
     p = sub.add_parser("votes", help="vote-based playlist ordering")
     votes_sub = p.add_subparsers(dest="votes_action", required=True)
@@ -156,12 +148,131 @@ def _build_parser() -> argparse.ArgumentParser:
     v = votes_sub.add_parser("list", help="show top-voted songs")
     v.add_argument("--playlist", default="", help="filter by playlist ID")
     v.add_argument("--limit", type=int, default=20, help="max entries to show")
-    v.set_defaults(func=cmd_votes_list)
+    v.set_defaults(func=cmd_votes_list, needs_manager=False)
 
     v = votes_sub.add_parser("apply", help="reorder a playlist by votes (most voted first)")
     v.add_argument("playlist", help="playlist URL, URI, or id")
     v.add_argument("--dry-run", action="store_true", help="show what would change without modifying Spotify")
     v.set_defaults(func=cmd_votes_apply)
+
+    # -- ratings -----------------------------------------------------------
+    p = sub.add_parser("ratings", help="song rating database + playlist sync")
+    ratings_sub = p.add_subparsers(dest="ratings_action", required=True)
+
+    r = ratings_sub.add_parser("list", help="show stored song ratings")
+    r.add_argument("--limit", type=int, default=20, help="max entries to show")
+    r.add_argument("--db", default=None, help="path to the JSON ratings database")
+    r.set_defaults(func=cmd_ratings_list, needs_manager=False)
+
+    r = ratings_sub.add_parser(
+        "sync",
+        help="reorder a playlist best-rated to worst (unrated tracks below)",
+    )
+    r.add_argument("playlist", help="playlist URL, URI, or id")
+    r.add_argument("--dry-run", action="store_true", help="show plan without modifying Spotify")
+    r.add_argument("--db", default=None, help="path to the JSON ratings database")
+    r.set_defaults(func=cmd_ratings_sync)
+
+    # -- soloist -----------------------------------------------------------
+    p = sub.add_parser("soloist", help="Spotify Soloist headless client control")
+    soloist_sub = p.add_subparsers(dest="soloist_action", required=True)
+
+    s = soloist_sub.add_parser("setup-api-key", help="store a Soloist API key")
+    s.add_argument("--data-dir", default=None)
+    s.add_argument("--api-key-file", default=None, help="read key from file (default: stdin/env)")
+    s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    s = soloist_sub.add_parser("status", help="show Soloist daemon/login status")
+    s.add_argument("--data-dir", default=None)
+    s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    s = soloist_sub.add_parser("now", help="show Soloist playback state")
+    s.add_argument("--data-dir", default=None)
+    s.add_argument("--json", action="store_true", help="print raw playback_state JSON")
+    s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    for action, help_text in (
+        ("pause", "pause playback"),
+        ("next", "skip to next track"),
+        ("prev", "skip to previous track"),
+        ("activate", "make Soloist the active Connect device"),
+        ("deactivate", "give up active-device status"),
+    ):
+        s = soloist_sub.add_parser(action, help=help_text)
+        s.add_argument("--data-dir", default=None)
+        s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    s = soloist_sub.add_parser("play", help="resume or play a Spotify URI")
+    s.add_argument("uri", nargs="?", default=None)
+    s.add_argument("--data-dir", default=None)
+    s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    s = soloist_sub.add_parser("seek", help="seek to position in milliseconds")
+    s.add_argument("position_ms", type=int)
+    s.add_argument("--data-dir", default=None)
+    s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    s = soloist_sub.add_parser("volume", help="set volume 0-100")
+    s.add_argument("volume", type=int)
+    s.add_argument("--data-dir", default=None)
+    s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    s = soloist_sub.add_parser("shuffle", help="enable/disable shuffle")
+    s.add_argument("state", choices=("on", "off"))
+    s.add_argument("--data-dir", default=None)
+    s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    s = soloist_sub.add_parser("repeat", help="set repeat mode")
+    s.add_argument("mode", choices=("off", "context", "track"))
+    s.add_argument("--data-dir", default=None)
+    s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    s = soloist_sub.add_parser("add-to-queue", help="add a track URI to the queue")
+    s.add_argument("uri")
+    s.add_argument("--data-dir", default=None)
+    s.set_defaults(func=cmd_soloist, needs_manager=False)
+
+    # -- web app -----------------------------------------------------------
+    p = sub.add_parser("web", help="run the NiceGUI song-rating web app")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--db", default=None, help="path to the JSON ratings database")
+    p.add_argument(
+        "--poll-interval",
+        type=float,
+        default=10.0,
+        help="seconds between playback refreshes (0 disables polling)",
+    )
+    p.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=60.0,
+        help="seconds without page activity before pausing Spotify polling (0 disables)",
+    )
+    p.add_argument("--no-browser", action="store_true", help="do not open a browser")
+    p.add_argument(
+        "--theme-file",
+        default=None,
+        help="JSON theme palette (Caelestia scheme.json or flat theme)",
+    )
+    p.set_defaults(func=cmd_web)
+
+    # -- mpris -------------------------------------------------------------
+    p = sub.add_parser(
+        "mpris",
+        help="expose playback state/control over MPRIS (Caelestia media card)",
+    )
+    p.add_argument(
+        "--backend",
+        choices=("auto", "soloist", "web"),
+        default="auto",
+        help="state/control backend (default: soloist when reachable, else web)",
+    )
+    p.add_argument("--data-dir", default=None, help="Soloist data directory")
+    p.add_argument("--interval", type=float, default=1.0, help="poll interval in seconds")
+    p.add_argument("--identity", default=None, help="MPRIS Identity (default: Spotify)")
+    p.add_argument("--bus-name", default=None, help="MPRIS bus name")
+    p.set_defaults(func=cmd_mpris, needs_manager=False)
 
     return parser
 
@@ -221,18 +332,54 @@ def cmd_export(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     print(f"exported playlists -> {path}")
 
 
-def cmd_now(mgr: PlaylistManager, args: argparse.Namespace) -> None:
+def _render_now(now, args: argparse.Namespace, playlist=None) -> str:
+    """Render a now-playing snapshot (optionally with its full playlist)."""
     import json as _json
 
-    from spotify_playlist_manager.player import watch_now_playing
+    if now is None:
+        return "nothing playing"
+    if args.json:
+        data = now.to_dict()
+        if getattr(args, "playlist", False):
+            data["playlist"] = playlist.to_dict() if playlist is not None else None
+        return _json.dumps(data)
+
+    state = "▶" if now.is_playing else "⏸"
+    line = f"{state} {now.track}  on {now.device_name or 'unknown device'}"
+    if now.context.uri:
+        line += f"  from {now.context.type or 'context'} {now.context.id}".rstrip()
+    lines = [line]
+
+    if getattr(args, "playlist", False):
+        if playlist is None:
+            lines.append("(playback context is not a playlist)")
+        else:
+            lines.append(f"# {playlist.name}  [{playlist.owner}]")
+            if playlist.description:
+                lines.append(playlist.description)
+            for i, track in enumerate(playlist.tracks, start=1):
+                marker = "▶" if track.id == now.track.id else " "
+                lines.append(f"{marker}{i:>3}. {track}")
+    return "\n".join(lines)
+
+
+def cmd_now(mgr: PlaylistManager, args: argparse.Namespace) -> None:
+    from spotify_playlist_manager.live import current_playlist, watch_now_playing
+
+    cached_id: str | None = None
+    cached_playlist = None
 
     def render(now) -> str:
-        if now is None:
-            return "nothing playing"
-        if args.json:
-            return _json.dumps(now.to_dict())
-        state = "▶" if now.is_playing else "⏸"
-        return f"{state} {now.track}  on {now.device_name or 'unknown device'}"
+        nonlocal cached_id, cached_playlist
+        playlist = None
+        if getattr(args, "playlist", False) and now is not None:
+            playlist_id = now.context_playlist_id
+            if playlist_id and playlist_id == cached_id:
+                playlist = cached_playlist
+            else:
+                playlist = current_playlist(mgr, now=now)
+                cached_id, cached_playlist = playlist_id, playlist
+        return _render_now(now, args, playlist)
 
     if args.watch:
         for snapshot in watch_now_playing(mgr, interval=args.interval):
@@ -299,9 +446,16 @@ def cmd_stream(mgr: PlaylistManager, args: argparse.Namespace) -> None:
             print(f"no device named {args.name!r} registered.")
         return
 
+    if args.action == "play" and not args.target:
+        raise SystemExit("play requires comma-separated track URI(s) as target")
+    if args.action == "context" and not args.target:
+        raise SystemExit("context requires a playlist/album URI as target")
+
     dev_id = device_id()
     if args.action == "play":
         uris = [u.strip() for u in args.target.split(",") if u.strip()]
+        if not uris:
+            raise SystemExit("play requires at least one track URI")
         mgr.play_uris(dev_id, uris)
         print(f"playing on {args.name!r}: {', '.join(uris)}")
     elif args.action == "context":
@@ -332,19 +486,8 @@ def cmd_stream(mgr: PlaylistManager, args: argparse.Namespace) -> None:
 # ── votes ────────────────────────────────────────────────────────────────
 
 
-def _find_playlist_for_track(mgr: PlaylistManager, track_id: str) -> str:
-    """Find the first playlist containing *track_id*. Returns empty string if not found."""
-    for pl in mgr.playlists():
-        try:
-            tracks = mgr.tracks(pl.id)
-            if any(t.id == track_id for t in tracks):
-                return pl.id
-        except Exception:
-            continue
-    return ""
-
-
 def cmd_votes_up(mgr: PlaylistManager, args: argparse.Namespace) -> None:
+    from spotify_playlist_manager.live import current_playlist_id
     from spotify_playlist_manager.votes import VoteStore
 
     np = mgr.now_playing()
@@ -354,8 +497,8 @@ def cmd_votes_up(mgr: PlaylistManager, args: argparse.Namespace) -> None:
 
     store = VoteStore()
 
-    # Try to find which playlist this track belongs to
-    playlist_id = _find_playlist_for_track(mgr, np.track.id)
+    # Identify the playlist from the playback context (fallback: scan).
+    playlist_id = current_playlist_id(mgr, np, fallback_scan=True)
 
     new_count = store.upvote(playlist_id, np.track.id, np.track)
     print(f"♥ {np.track}  ({new_count} vote{'s' if new_count != 1 else ''})")
@@ -397,60 +540,153 @@ def cmd_votes_apply(mgr: PlaylistManager, args: argparse.Namespace) -> None:
         print(f"\nreordered {len(results)} track(s).")
 
 
-# ── waybar ───────────────────────────────────────────────────────────────
+# ── ratings ──────────────────────────────────────────────────────────────
 
 
-def cmd_waybar_now(mgr: PlaylistManager, args: argparse.Namespace) -> None:
-    """One now-playing snapshot for a waybar custom module.
+def cmd_ratings_list(mgr: PlaylistManager, args: argparse.Namespace) -> None:
+    from spotify_playlist_manager.ratings import RatingStore, format_rating
 
-    ``--json`` prints only the waybar JSON on stdout (nothing else), as an
-    ``exec`` module expects; waybar's ``interval`` re-runs this to poll.
-    """
-    import json as _json
-
-    from spotify_playlist_manager.waybar import now_playing_output
-
-    now = mgr.now_playing()
-    if args.json:
-        print(_json.dumps(now_playing_output(now)))
-    else:
-        print(str(now) if now else "nothing playing")
+    entries = RatingStore(path=args.db).all_ratings(limit=args.limit)
+    if not entries:
+        print("no ratings yet.")
+        return
+    for i, entry in enumerate(entries, 1):
+        count = f" ({entry.count} ratings)" if entry.count > 1 else ""
+        label = entry.label or entry.track_id
+        print(f"  {i:2}. {format_rating(entry.rating):>4}/10  {label}{count}")
 
 
-def cmd_waybar_upvote(mgr: PlaylistManager, args: argparse.Namespace) -> None:
-    """Upvote button helper.
+def cmd_ratings_sync(mgr: PlaylistManager, args: argparse.Namespace) -> None:
+    from spotify_playlist_manager.ratings import RatingStore, apply_ratings, format_rating
 
-    ``--json`` is the ``exec`` mode: emit the vote-count waybar JSON only.
-    It is **read-only** — it shows the current count without incrementing,
-    so waybar's ``interval`` polling cannot inflate the count. Without it
-    (waybar's ``on-click`` mode) the current track is upvoted and a
-    human-readable result is printed.
-    """
-    import json as _json
-
-    from spotify_playlist_manager.votes import VoteStore
-    from spotify_playlist_manager.waybar import (
-        current_vote_output,
-        upvote_current_track,
-        upvote_output,
+    store = RatingStore(path=args.db)
+    result = apply_ratings(mgr, store, args.playlist, dry_run=args.dry_run)
+    prefix = "[dry-run] " if args.dry_run else ""
+    if result.rated_count == 0:
+        print("no rated tracks in this playlist yet.")
+        return
+    if not result.changed:
+        print(f"{prefix}playlist is already ordered by rating.")
+        return
+    for i, track in enumerate(result.ordered, 1):
+        rating = store.get(track.id)
+        score = f"{format_rating(rating.rating):>4}" if rating else "   -"
+        print(f"  {prefix}{i:3}. {score}/10  {track}")
+    action = "would reorder" if args.dry_run else "reordered"
+    print(
+        f"{action} {result.rated_count} rated track(s) first, "
+        f"{result.unrated_count} unrated below."
     )
 
-    store = VoteStore()
 
-    if args.json:
-        # exec/poll mode: display only, never increment.
-        out = current_vote_output(mgr, store, playlist=args.playlist)
-        print(_json.dumps(out if out is not None else upvote_output(0)))
+# ── soloist ──────────────────────────────────────────────────────────────
+
+
+def cmd_soloist(mgr: PlaylistManager, args: argparse.Namespace) -> None:
+    import json as _json
+    import os
+    from pathlib import Path
+
+    from spotify_playlist_manager.soloist import (
+        SoloistDevice,
+        now_playing_from_soloist,
+        setup_api_key,
+    )
+
+    action = args.soloist_action
+    data_dir = args.data_dir
+
+    if action == "setup-api-key":
+        key_file = getattr(args, "api_key_file", None)
+        if key_file:
+            key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+        else:
+            key = os.environ.get("SOLOIST_API_KEY", "").strip()
+            if not key:
+                key = sys.stdin.read().strip()
+        setup_api_key(key, data_dir=data_dir)
+        print("Soloist API key saved.")
         return
 
-    # on-click mode: actually upvote (increments the counter).
-    result = upvote_current_track(mgr, store, playlist=args.playlist)
-    if result is None:
-        print("nothing playing.", file=sys.stderr)
+    device = SoloistDevice(data_dir=data_dir)
+    if action == "status":
+        print(device.status_text())
         return
-    print(f"♥ {result.track}  ({result.votes} vote{'s' if result.votes != 1 else ''})")
-    if result.playlist:
-        print(f"  playlist: {result.playlist}")
+    if action == "now":
+        state = device.playback_state()
+        if state is None:
+            print("no Soloist playback state (daemon running and logged in?)")
+            return
+        if args.json:
+            print(_json.dumps(state))
+        else:
+            now = now_playing_from_soloist(state, device_name=device.name)
+            print(str(now) if now is not None else "idle")
+        return
+
+    if action == "play":
+        device.play(args.uri)
+    elif action == "pause":
+        device.pause()
+    elif action == "next":
+        device.next_track()
+    elif action == "prev":
+        device.previous_track()
+    elif action == "seek":
+        device.seek(args.position_ms)
+    elif action == "volume":
+        device.set_volume(args.volume)
+    elif action == "shuffle":
+        device.set_shuffle(args.state == "on")
+    elif action == "repeat":
+        device.set_repeat(args.mode)
+    elif action == "add-to-queue":
+        device.add_to_queue(args.uri)
+    elif action == "activate":
+        device.activate()
+    elif action == "deactivate":
+        device.deactivate()
+    else:  # pragma: no cover - argparse restricts actions
+        raise SystemExit(f"unknown soloist action: {action}")
+    print(f"soloist: {action} accepted")
+
+
+# ── web app ──────────────────────────────────────────────────────────────
+
+
+def cmd_web(mgr: PlaylistManager, args: argparse.Namespace) -> None:
+    from spotify_playlist_manager.ratings import RatingStore
+    from spotify_playlist_manager.webapp import run_webapp
+
+    run_webapp(
+        mgr,
+        RatingStore(path=args.db),
+        host=args.host,
+        port=args.port,
+        poll_interval=args.poll_interval,
+        idle_timeout=args.idle_timeout,
+        show=not args.no_browser,
+        theme_file=getattr(args, "theme_file", None),
+    )
+
+
+def cmd_mpris(mgr: PlaylistManager | None, args: argparse.Namespace) -> None:
+    from spotify_playlist_manager.mpris import (
+        DEFAULT_BUS_NAME,
+        DEFAULT_IDENTITY,
+        choose_backend,
+        run_mpris,
+    )
+    from spotify_playlist_manager.soloist import SoloistDevice
+
+    device = SoloistDevice(data_dir=args.data_dir)
+    backend = choose_backend(args.backend, soloist_device=device)
+    run_mpris(
+        backend,
+        identity=args.identity or DEFAULT_IDENTITY,
+        bus_name=args.bus_name or DEFAULT_BUS_NAME,
+        interval=args.interval,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -477,7 +713,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # -- Run the command ---------------------------------------------------
     try:
-        mgr = PlaylistManager.from_env(flow=args.flow)
+        mgr = (
+            PlaylistManager.from_env(flow=args.flow)
+            if getattr(args, "needs_manager", True)
+            else None
+        )
         args.func(mgr, args)
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)

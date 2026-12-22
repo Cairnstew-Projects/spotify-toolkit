@@ -128,21 +128,71 @@ class Playlist:
 
 
 @dataclass(slots=True)
+class PlaybackContext:
+    """What the active device is playing *from* (playlist, album, artist…).
+
+    Maps the Web API ``/me/player`` ``context`` object. It is the
+    authoritative way to know which playlist is currently playing — no need
+    to scan the user's playlists for the current track.
+
+    ``uri`` looks like ``spotify:playlist:<id>`` / ``spotify:album:<id>``;
+    ``type`` is the same kind without the ``spotify:`` prefix.
+    """
+
+    type: str = ""
+    uri: str = ""
+
+    @property
+    def id(self) -> str:
+        """The bare Spotify id at the end of :attr:`uri` (``""`` if none)."""
+        if not self.uri:
+            return ""
+        parts = self.uri.split(":")
+        return parts[-1] if len(parts) >= 3 else ""
+
+    @property
+    def is_playlist(self) -> bool:
+        """True when playback is coming from a playlist."""
+        return self.type == "playlist" or ":playlist:" in self.uri
+
+    @classmethod
+    def from_spotify(cls, data: Any) -> "PlaybackContext":
+        if not isinstance(data, dict):
+            return cls()
+        return cls(
+            type=str(data.get("type") or ""),
+            uri=str(data.get("uri") or ""),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": self.type, "uri": self.uri}
+
+
+@dataclass(slots=True)
 class NowPlaying:
     """The authenticated user's live playback snapshot.
 
     Maps the Web API ``/me/player`` response: the current track plus what is
-    happening around it (device, progress, shuffle, repeat).
+    happening around it (device, progress, shuffle, repeat, context). The
+    endpoint is account-wide, so this reports playback on *any* active
+    device (phone, desktop app, Connect speaker), not just this machine.
     """
 
     track: Track
     is_playing: bool = False
     progress_ms: int = 0
+    device_id: str = ""
     device_name: str = ""
     device_type: str = ""
     volume_percent: int = 0
     shuffle: bool = False
     repeat: str = "off"  # "off" | "context" | "track"
+    context: PlaybackContext = field(default_factory=PlaybackContext)
+
+    @property
+    def context_playlist_id(self) -> str:
+        """Playlist id from the playback context, or ``""`` if not a playlist."""
+        return self.context.id if self.context.is_playlist else ""
 
     @classmethod
     def from_spotify(cls, data: dict[str, Any]) -> "NowPlaying":
@@ -151,11 +201,13 @@ class NowPlaying:
             track=Track.from_spotify(data.get("item") or {}),
             is_playing=bool(data.get("is_playing")),
             progress_ms=int(data.get("progress_ms") or 0),
+            device_id=str(device.get("id") or ""),
             device_name=device.get("name", ""),
             device_type=device.get("type", ""),
             volume_percent=int(device.get("volume_percent") or 0),
             shuffle=bool(data.get("shuffle_state")),
             repeat=str(data.get("repeat_state") or "off"),
+            context=PlaybackContext.from_spotify(data.get("context")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -163,11 +215,13 @@ class NowPlaying:
             "track": self.track.to_dict(),
             "is_playing": self.is_playing,
             "progress_ms": self.progress_ms,
+            "device_id": self.device_id,
             "device_name": self.device_name,
             "device_type": self.device_type,
             "volume_percent": self.volume_percent,
             "shuffle": self.shuffle,
             "repeat": self.repeat,
+            "context": self.context.to_dict(),
         }
 
     def __str__(self) -> str:

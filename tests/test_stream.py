@@ -70,6 +70,49 @@ class TestPlaybackControl:
         mgr.play_context("dev1", "spotify:playlist:p1", offset="spotify:track:x")
         assert mgr.client.calls == [("start_playback", "dev1", "spotify:playlist:p1", None, "spotify:track:x")]  # type: ignore[attr-defined]
 
+    def test_play_track_uses_active_device_when_none(self, mgr: PlaylistManager) -> None:
+        mgr.play_track("spotify:track:t000000000000000000001")
+        assert mgr.client.calls == [
+            ("start_playback", None, None, ["spotify:track:t000000000000000000001"], None)
+        ]  # type: ignore[attr-defined]
+
+    def test_play_track_targets_explicit_device(self, mgr: PlaylistManager) -> None:
+        mgr.play_track("t000000000000000000001", device_id="dev1")
+        assert mgr.client.calls == [
+            ("start_playback", "dev1", None, ["spotify:track:t000000000000000000001"], None)
+        ]  # type: ignore[attr-defined]
+
+    def test_play_playlist_track_preserves_playlist_context(self, mgr: PlaylistManager) -> None:
+        playlist_id = "p000000000000000000000"
+        mgr.play_playlist_track(
+            playlist_id,
+            "spotify:track:t000000000000000000001",
+            position=3,
+            device_id="dev1",
+        )
+        assert mgr.client.calls == [
+            (
+                "start_playback",
+                "dev1",
+                f"spotify:playlist:{playlist_id}",
+                None,
+                {"position": 3},
+            )
+        ]  # type: ignore[attr-defined]
+
+    def test_play_playlist_track_offsets_by_uri_without_position(self, mgr: PlaylistManager) -> None:
+        playlist_id = "p000000000000000000000"
+        mgr.play_playlist_track(playlist_id, "t000000000000000000001")
+        assert mgr.client.calls == [
+            (
+                "start_playback",
+                None,
+                f"spotify:playlist:{playlist_id}",
+                None,
+                {"uri": "spotify:track:t000000000000000000001"},
+            )
+        ]  # type: ignore[attr-defined]
+
     def test_pause(self, mgr: PlaylistManager) -> None:
         mgr.pause("dev1")
         assert mgr.client.calls == [("pause_playback", "dev1")]  # type: ignore[attr-defined]

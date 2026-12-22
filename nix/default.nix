@@ -28,7 +28,8 @@ python3.pkgs.buildPythonApplication {
       && base != "nix"
       && base != ".env"
       && base != ".spotify-cache"
-      && base != "librespot.log";
+      && base != "librespot.log"
+      && base != "soloist.log";
     src = ./..;
   };
 
@@ -40,6 +41,8 @@ python3.pkgs.buildPythonApplication {
   propagatedBuildInputs = with python3.pkgs; [
     spotipy
     python-dotenv
+    nicegui
+    dbus-next
   ];
 
   # Tests require live Spotify credentials; skip in the Nix build.

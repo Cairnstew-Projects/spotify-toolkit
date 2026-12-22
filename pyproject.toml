@@ -11,10 +11,13 @@ requires-python = ">=3.11"
 dependencies = [
     "spotipy>=2.24",
     "python-dotenv>=1.0",
+    "nicegui>=2.0",
+    "dbus-next>=0.2.3",
 ]
 
 [project.scripts]
 spotify-playlist-manager = "spotify_playlist_manager.cli:main"
+spotify-playlist-manager-web = "spotify_playlist_manager.webapp:main"
 
 [project.optional-dependencies]
 dev = [

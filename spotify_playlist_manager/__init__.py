@@ -22,16 +22,52 @@ from .errors import (
     TrackNotFoundError,
     TrackReferenceError,
 )
-from .models import NowPlaying, Playlist, Track
-from .player import blocks_until_change, watch_now_playing
-from .rate_limit import RateLimitGuard, retry_after_seconds
-from .stream import ConnectDevice, find_librespot
-from .waybar import (
-    UpvoteResult,
+from .live import (
+    PlayingPlaylist,
+    blocks_until_change,
+    current_playlist,
+    current_playlist_id,
     find_playlist_for_track,
-    now_playing_output,
-    upvote_current_track,
-    upvote_output,
+    playing_playlist,
+    watch_now_playing,
+)
+from .models import NowPlaying, PlaybackContext, Playlist, Track
+from .rate_limit import RateLimitGuard, default_state_path, retry_after_seconds
+from .ratings import (
+    Rating,
+    RatingEvent,
+    RatingStore,
+    RatingSyncResult,
+    apply_ratings,
+    format_rating,
+)
+from .soloist import (
+    SoloistDevice,
+    SoloistError,
+    default_data_dir,
+    default_cache_dir,
+    find_soloist,
+    now_playing_from_soloist,
+    setup_api_key,
+    soloist_status,
+)
+from .stream import ConnectDevice, find_librespot
+from .theme import (
+    DEFAULT_DARK,
+    DEFAULT_LIGHT,
+    Palette,
+    load_palette,
+    resolve_palette,
+    theme_css,
+)
+from .mpris import (
+    MprisBridge,
+    MprisController,
+    MprisError,
+    SoloistBackend,
+    WebApiBackend,
+    choose_backend,
+    run_mpris,
 )
 
 __version__ = "0.1.0"
@@ -46,19 +82,48 @@ __all__ = [
     "Playlist",
     "Track",
     "NowPlaying",
+    "PlaybackContext",
     "watch_now_playing",
     "blocks_until_change",
+    "current_playlist",
+    "current_playlist_id",
+    "PlayingPlaylist",
+    "playing_playlist",
     "ConnectDevice",
     "find_librespot",
-    "now_playing_output",
-    "upvote_output",
-    "upvote_current_track",
-    "UpvoteResult",
+    "Palette",
+    "DEFAULT_DARK",
+    "DEFAULT_LIGHT",
+    "load_palette",
+    "resolve_palette",
+    "theme_css",
+    "MprisBridge",
+    "MprisController",
+    "MprisError",
+    "SoloistBackend",
+    "WebApiBackend",
+    "choose_backend",
+    "run_mpris",
+    "SoloistDevice",
+    "SoloistError",
+    "find_soloist",
+    "default_data_dir",
+    "default_cache_dir",
+    "setup_api_key",
+    "soloist_status",
+    "now_playing_from_soloist",
     "find_playlist_for_track",
     "client_from_env",
     "client_from_credentials",
     "RateLimitGuard",
+    "default_state_path",
     "retry_after_seconds",
+    "Rating",
+    "RatingEvent",
+    "RatingStore",
+    "RatingSyncResult",
+    "apply_ratings",
+    "format_rating",
     "AuthenticationError",
     "ConfigurationError",
     "PlaylistNotFoundError",

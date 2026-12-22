@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
 import spotipy
 
@@ -36,6 +36,9 @@ from .utils import chunk, playlist_id_from_ref, track_uri_from_ref
 
 _API_LOG = logging.getLogger("spotify_playlist_manager.api")
 _USER_LOG = logging.getLogger("spotify_playlist_manager.user")
+
+if TYPE_CHECKING:
+    from .live import PlayingPlaylist
 
 
 def _items_from_results(results: dict[str, Any]) -> list[dict[str, Any]]:
@@ -78,12 +81,35 @@ class _ApiProxy:
         client: spotipy.Spotify,
         rate_limit: RateLimitGuard | None = None,
     ) -> None:
+        from .rate_limit import disable_429_retries
+
         object.__setattr__(self, "_client", client)
         object.__setattr__(
             self,
             "_guard",
             rate_limit if rate_limit is not None else RateLimitGuard(),
         )
+        disable_429_retries(client)
+
+        # spotipy's public methods call ``self._internal_call`` on the *real*
+        # client, so forwarding attribute lookups alone would bypass the
+        # guard.  Install this proxy's dispatch method on the client instance
+        # (keeping the original callable to avoid recursion).
+        raw_call = getattr(client, "_spm_raw_internal_call", None)
+        if raw_call is None:
+            candidate = getattr(client, "_internal_call", None)
+            if callable(candidate):
+                raw_call = candidate
+                try:
+                    object.__setattr__(client, "_spm_raw_internal_call", candidate)
+                except (AttributeError, TypeError):
+                    pass
+        if callable(raw_call):
+            try:
+                setattr(client, "_internal_call", self._internal_call)
+            except (AttributeError, TypeError):
+                pass
+        object.__setattr__(self, "_raw_call", raw_call)
 
     # -- Proxy magic methods ------------------------------------------------
 
@@ -101,6 +127,7 @@ class _ApiProxy:
     def _internal_call(self, method: str, url: str, payload: Any, params: Any) -> Any:
         client = object.__getattribute__(self, "_client")
         guard = object.__getattribute__(self, "_guard")
+        raw_call = object.__getattribute__(self, "_raw_call")
         endpoint = _endpoint_from_url(url)
 
         # Pace before the request so we stay inside Spotify's documented
@@ -109,7 +136,10 @@ class _ApiProxy:
         start = time.monotonic()
 
         try:
-            result = client._internal_call(method, url, payload, params)
+            if raw_call is not None:
+                result = raw_call(method, url, payload, params)
+            else:
+                result = client._internal_call(method, url, payload, params)
             guard.record_success()
             elapsed_ms = round((time.monotonic() - start) * 1000)
             log_event(
@@ -125,16 +155,19 @@ class _ApiProxy:
             elapsed_ms = round((time.monotonic() - start) * 1000)
             if exc.http_status == 429:
                 retry_after = retry_after_seconds(getattr(exc, "headers", None))
-                guard.record_429(retry_after)
+                reason = getattr(exc, "reason", None)
+                guard.record_429(retry_after, reason=reason)
+                quota = reason == "QUOTA_EXCEEDED"
                 log_event(
                     _API_LOG,
                     f"{method} {endpoint}",
                     http_method=method,
                     endpoint=endpoint,
-                    status="rate_limited",
+                    status="quota_exceeded" if quota else "rate_limited",
                     latency_ms=elapsed_ms,
                     http_status=exc.http_status,
                     retry_after=retry_after,
+                    reason=reason,
                 )
             else:
                 log_event(
@@ -163,9 +196,12 @@ class PlaylistManager:
         :func:`~spotify_playlist_manager.auth.client_from_env`.
     rate_limit:
         Optional :class:`~spotify_playlist_manager.rate_limit.RateLimitGuard`
-        to control API pacing.  When None (default), a guard with Spotify's
-        documented limits (180 requests / 30 s) is created automatically.
-        Pass a guard constructed with ``enabled=False`` to disable pacing.
+        to control API pacing.  When None (default), an in-memory guard with
+        Spotify's documented limits (180 requests / 30 s) is created.
+        The ``from_env`` / ``from_credentials`` constructors instead use a
+        shared on-disk guard so every process for this user shares one
+        pacing window and 429 cooldown.  Pass a guard constructed with
+        ``enabled=False`` to disable pacing.
     """
 
     def __init__(
@@ -175,27 +211,49 @@ class PlaylistManager:
     ) -> None:
         self.client = _ApiProxy(client, rate_limit=rate_limit)
 
+    @property
+    def rate_limit_guard(self) -> RateLimitGuard:
+        """The :class:`RateLimitGuard` pacing this manager's API calls."""
+        return self.client._guard  # noqa: SLF001
+
     # ------------------------------------------------------------------ #
     # Construction helpers
     # ------------------------------------------------------------------ #
 
     @classmethod
-    def from_env(cls, flow: str = "user", **kwargs: Any) -> "PlaylistManager":
+    def from_env(
+        cls,
+        flow: str = "user",
+        rate_limit: RateLimitGuard | None = None,
+        **kwargs: Any,
+    ) -> "PlaylistManager":
         """Build a manager from ``SPOTIFY_*`` environment variables.
 
         See :func:`spotify_playlist_manager.auth.client_from_env` for the
-        ``flow`` argument and which variables are required.
+        ``flow`` argument and which variables are required.  Uses a shared
+        cross-process rate-limit guard unless *rate_limit* is supplied.
         """
         from .auth import client_from_env
 
-        return cls(client_from_env(flow=flow, **kwargs))
+        guard = rate_limit if rate_limit is not None else RateLimitGuard.from_env()
+        return cls(client_from_env(flow=flow, **kwargs), rate_limit=guard)
 
     @classmethod
-    def from_credentials(cls, client_id: str, client_secret: str, **kwargs: Any) -> "PlaylistManager":
+    def from_credentials(
+        cls,
+        client_id: str,
+        client_secret: str,
+        rate_limit: RateLimitGuard | None = None,
+        **kwargs: Any,
+    ) -> "PlaylistManager":
         """Build a manager from explicit credentials (see auth module)."""
         from .auth import client_from_credentials
 
-        return cls(client_from_credentials(client_id, client_secret, **kwargs))
+        guard = rate_limit if rate_limit is not None else RateLimitGuard.from_env()
+        return cls(
+            client_from_credentials(client_id, client_secret, **kwargs),
+            rate_limit=guard,
+        )
 
     # ------------------------------------------------------------------ #
     # Account / identity
@@ -399,10 +457,21 @@ class PlaylistManager:
         )
 
     def replace_tracks(self, ref: str, tracks: Iterable[str]) -> None:
-        """Replace the entire playlist contents with the given tracks."""
+        """Replace the entire playlist contents with the given tracks.
+
+        Spotify's replace endpoint accepts at most 100 items per call, so
+        larger lists are written by replacing with the first batch and
+        appending the remaining batches. Order is preserved.
+        """
         uris = [track_uri_from_ref(t) for t in tracks]
         playlist_id = playlist_id_from_ref(ref)
-        self.client.playlist_replace_items(playlist_id, uris)
+        batches = list(chunk(uris, size=100))
+        if not batches:
+            self.client.playlist_replace_items(playlist_id, [])
+        else:
+            self.client.playlist_replace_items(playlist_id, batches[0])
+            for batch in batches[1:]:
+                self.client.playlist_add_items(playlist_id, batch)
         log_event(
             _USER_LOG,
             "tracks.replace",
@@ -413,6 +482,35 @@ class PlaylistManager:
     def clear(self, ref: str) -> None:
         """Remove every track from a playlist."""
         self.replace_tracks(ref, [])
+
+    def dedupe(self, ref: str) -> int:
+        """Remove duplicate tracks from a playlist, keeping first occurrences.
+
+        Returns the number of duplicate entries removed. No API write is made
+        when the playlist has no duplicates.
+        """
+        tracks = self.tracks(ref)
+        seen: set[str] = set()
+        kept_uris: list[str] = []
+        for track in tracks:
+            key = track.id or track.uri
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            if track.uri:
+                kept_uris.append(track.uri)
+        removed = len(tracks) - len(kept_uris)
+        if removed:
+            self.replace_tracks(ref, kept_uris)
+        log_event(
+            _USER_LOG,
+            "tracks.dedupe",
+            playlist_id=playlist_id_from_ref(ref),
+            removed=removed,
+            remaining=len(kept_uris),
+        )
+        return removed
 
     def reorder_tracks(
         self,
@@ -530,6 +628,11 @@ class PlaylistManager:
     def now_playing(self) -> NowPlaying | None:
         """Return a :class:`NowPlaying` snapshot of the current playback.
 
+        The Web API's player state is account-wide, so this reports what is
+        playing on *any* active device (phone, desktop app, Connect speaker).
+        The snapshot carries the device and the playback ``context`` (the
+        playlist/album/artist it is playing from).
+
         Returns ``None`` when nothing is playing on any device (the Web API
         answers ``204 No Content`` in that case, which spotipy surfaces as
         ``None``). Requires the ``user-read-currently-playing`` and
@@ -539,6 +642,37 @@ class PlaylistManager:
         if not data:
             return None
         return NowPlaying.from_spotify(data)
+
+    def current_playlist(
+        self,
+        fetch_tracks: bool = True,
+        *,
+        fallback_scan: bool = False,
+    ) -> "Playlist | None":
+        """Return the playlist currently playing, or ``None``.
+
+        Uses the playback context, so it works while playback is on another
+        device and needs no scanning. With ``fetch_tracks=True`` (default)
+        the returned :class:`Playlist` has every track populated.
+        """
+        from .live import current_playlist as _current_playlist
+
+        return _current_playlist(self, fetch_tracks=fetch_tracks, fallback_scan=fallback_scan)
+
+    def current_playlist_id(self, *, fallback_scan: bool = False) -> str:
+        """Return the id of the playlist currently playing (``""`` if none)."""
+        from .live import current_playlist_id as _current_playlist_id
+
+        return _current_playlist_id(self, fallback_scan=fallback_scan)
+
+    def playing_playlist(self, *, fallback_scan: bool = False) -> "PlayingPlaylist | None":
+        """Return the playing playlist + current position, or ``None``.
+
+        See :func:`spotify_playlist_manager.live.playing_playlist`.
+        """
+        from .live import playing_playlist as _playing_playlist
+
+        return _playing_playlist(self, fallback_scan=fallback_scan)
 
     def devices(self) -> list[dict[str, Any]]:
         """Return the user's available playback devices."""
@@ -569,6 +703,51 @@ class PlaylistManager:
             "playback.play_uris",
             device_id=device_id,
             track_count=len(uris),
+        )
+
+    def play_track(self, track_ref: str, device_id: str | None = None) -> None:
+        """Play one track on *device_id*, or the currently active device."""
+        uri = track_uri_from_ref(track_ref)
+        self.client.start_playback(device_id=device_id, uris=[uri])
+        log_event(
+            _USER_LOG,
+            "playback.play_track",
+            device_id=device_id or "active",
+            track_uri=uri,
+        )
+
+    def play_playlist_track(
+        self,
+        playlist_ref: str,
+        track_ref: str,
+        *,
+        position: int | None = None,
+        device_id: str | None = None,
+    ) -> None:
+        """Play a track *inside* a playlist context (keeps that playlist playing).
+
+        Uses ``context_uri=spotify:playlist:<id>`` plus an offset to the chosen
+        track so Spotify keeps the playlist as the active playback context.
+        """
+        playlist_id = playlist_id_from_ref(playlist_ref)
+        track_uri = track_uri_from_ref(track_ref)
+        offset: dict[str, Any] = (
+            {"position": max(0, int(position))}
+            if position is not None
+            else {"uri": track_uri}
+        )
+        self.client.start_playback(
+            device_id=device_id,
+            context_uri=f"spotify:playlist:{playlist_id}",
+            offset=offset,
+        )
+        log_event(
+            _USER_LOG,
+            "playback.play_playlist_track",
+            device_id=device_id or "active",
+            playlist_id=playlist_id,
+            track_uri=track_uri,
+            position=position,
         )
 
     def play_context(self, device_id: str, context_uri: str, offset: str | None = None) -> None:

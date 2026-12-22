@@ -157,11 +157,62 @@ class _FakeUnderlyingClient:
         return {"ok": True, "method": method, "url": url}
 
 
-def _429(headers: dict | None = None) -> spotipy.SpotifyException:
-    return spotipy.SpotifyException(429, -1, "rate limited", headers=headers or {})
+def _429(
+    headers: dict | None = None,
+    reason: str | None = None,
+) -> spotipy.SpotifyException:
+    return spotipy.SpotifyException(
+        429, -1, "rate limited", reason=reason, headers=headers or {}
+    )
+
+
+class _PublicCallClient:
+    """Mimics spotipy: public methods call their own _internal_call."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def _internal_call(self, method: str, url: str, payload, params) -> object:
+        self.calls += 1
+        return {"ok": True}
+
+    def current_playback(self) -> object:
+        return self._internal_call(
+            "GET", "https://api.spotify.com/v1/me/player", None, {}
+        )
 
 
 class TestProxyIntegration:
+    def test_public_method_calls_are_routed_through_guard(self) -> None:
+        guard = RateLimitGuard(requests_per_window=1, window_seconds=0.4)
+        raw = _PublicCallClient()
+        proxy = _ApiProxy(raw, rate_limit=guard)  # type: ignore[arg-type]
+
+        proxy.current_playback()
+        start = time.monotonic()
+        proxy.current_playback()  # must be paced by the guard
+        elapsed = time.monotonic() - start
+
+        assert raw.calls == 2
+        assert elapsed >= 0.25
+        assert len(guard._timestamps) == 1  # noqa: SLF001 (test-internal)
+
+    def test_disable_429_retries_clears_adapter_knobs(self) -> None:
+        from types import SimpleNamespace
+        from spotify_playlist_manager.rate_limit import disable_429_retries
+
+        retry = SimpleNamespace(
+            respect_retry_after_header=True,
+            status_forcelist=(429, 500, 503),
+        )
+        adapter = SimpleNamespace(max_retries=retry)
+        fake = SimpleNamespace(_session=SimpleNamespace(adapters={"https://": adapter}))
+
+        disable_429_retries(fake)
+
+        assert retry.respect_retry_after_header is False
+        assert retry.status_forcelist == (500, 503)
+
     def test_proxy_passes_arguments_through_and_returns_result(self) -> None:
         fake = _FakeUnderlyingClient()
         proxy = _ApiProxy(fake)  # type: ignore[arg-type]
@@ -193,6 +244,20 @@ class TestProxyIntegration:
         start = time.monotonic()
         guard2.acquire()
         assert time.monotonic() - start >= 0.2
+
+    def test_quota_reason_is_recorded_and_reset(self) -> None:
+        guard = RateLimitGuard(base_backoff=0.1, max_backoff=10)
+        fake = _FakeUnderlyingClient(
+            [_429(headers={"Retry-After": "0.3"}, reason="QUOTA_EXCEEDED")]
+        )
+        proxy = _ApiProxy(fake, rate_limit=guard)  # type: ignore[arg-type]
+
+        with pytest.raises(spotipy.SpotifyException):
+            proxy._internal_call("GET", "https://api.spotify.com/v1/me", None, {})
+
+        assert guard.limit_reason == "QUOTA_EXCEEDED"
+        guard.record_success()
+        assert guard.limit_reason == ""
 
     def test_429_without_header_falls_back_to_exponential(self) -> None:
         guard = RateLimitGuard(base_backoff=0.1, max_backoff=10)

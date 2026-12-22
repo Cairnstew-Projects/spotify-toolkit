@@ -40,6 +40,9 @@ from typing import Any
 _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
     # librespot --password <value>  (handled first in the loop)
     re.compile(r"(--password)(\s+)(\S+)"),
+    # Spotify Soloist API keys (flag form and raw token form)
+    re.compile(r"(?i)(--api-key)\s+\S+"),
+    re.compile(r"\bspak_[A-Za-z0-9_-]+"),
     # Spotify secrets in env / .env lines  —  ``client_secret=VALUE``
     re.compile(r"(?i)(client[_-]?secret)\s*[=:]\s*\S+"),
     # ``access_token=VALUE``  or  ``access_token: VALUE``  —  value may
@@ -145,7 +148,7 @@ class RedactionFilter(logging.Filter):
             if skip_next:
                 skip_next = False
                 continue
-            if arg == "--password" and i + 1 < len(argv):
+            if arg in ("--password", "--api-key", "-k") and i + 1 < len(argv):
                 out.append(arg)
                 out.append(cls._PASSWORD_PLACEHOLDER)
                 skip_next = True

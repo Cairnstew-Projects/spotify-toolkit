@@ -44,6 +44,20 @@ ENV_CLIENT_SECRET = "SPOTIFY_CLIENT_SECRET"
 ENV_REDIRECT_URI = "SPOTIFY_REDIRECT_URI"
 ENV_CACHE_PATH = "SPOTIFY_CACHE_PATH"
 
+# Let urllib3 retry transient server/connection errors, but NOT 429: the
+# RateLimitGuard records Retry-After and shares the cooldown across processes.
+# Internal 429 retries would multiply requests and hide the header from us.
+_RETRY_STATUS_CODES = (500, 502, 503, 504)
+
+
+def _spotify_client(**kwargs: Any) -> spotipy.Spotify:
+    from .rate_limit import disable_429_retries
+
+    kwargs.setdefault("status_forcelist", _RETRY_STATUS_CODES)
+    client = spotipy.Spotify(**kwargs)
+    disable_429_retries(client)
+    return client
+
 DEFAULT_REDIRECT_URI = "http://127.0.0.1:8877/callback"
 DEFAULT_CACHE_PATH = ".spotify-cache"
 
@@ -53,7 +67,8 @@ DEFAULT_SCOPE = (
     "playlist-read-private playlist-read-collaborative "
     "playlist-modify-private playlist-modify-public "
     "user-library-read user-library-modify "
-    "user-read-currently-playing user-read-playback-state"
+    "user-read-currently-playing user-read-playback-state "
+    "user-modify-playback-state"
 )
 
 load_dotenv()
@@ -92,7 +107,7 @@ def client_from_env(flow: str = "user", **kwargs: Any) -> spotipy.Spotify:
                 "flow='token' requires SPOTIFY_ACCESS_TOKEN in the environment."
             )
         log_event(_AUTH_LOG, "auth.token_used")
-        return spotipy.Spotify(auth=token)
+        return _spotify_client(auth=token)
 
     client_id = _env_or_raise(ENV_CLIENT_ID)
 
@@ -103,7 +118,7 @@ def client_from_env(flow: str = "user", **kwargs: Any) -> spotipy.Spotify:
             client_secret=client_secret,
         )
         log_event(_AUTH_LOG, "auth.client_credentials")
-        return spotipy.Spotify(auth_manager=auth_manager)
+        return _spotify_client(auth_manager=auth_manager)
 
     # Default: user-scoped PKCE flow. PKCE is a public-client flow — no
     # client secret is sent (and SpotifyPKCE 2.26 does not accept one).
@@ -127,7 +142,7 @@ def client_from_env(flow: str = "user", **kwargs: Any) -> spotipy.Spotify:
         cache_handler=_cache_handler(cache_path),
         open_browser=True,
     )
-    return spotipy.Spotify(auth_manager=auth_manager)
+    return _spotify_client(auth_manager=auth_manager)
 
 
 def client_from_credentials(
@@ -150,7 +165,7 @@ def client_from_credentials(
             client_id=client_id,
             client_secret=client_secret,
         )
-        return spotipy.Spotify(auth_manager=auth_manager)
+        return _spotify_client(auth_manager=auth_manager)
 
     auth_manager = spotipy.SpotifyPKCE(
         client_id=client_id,
@@ -159,4 +174,4 @@ def client_from_credentials(
         cache_handler=_cache_handler(cache_path),
         open_browser=True,
     )
-    return spotipy.Spotify(auth_manager=auth_manager)
+    return _spotify_client(auth_manager=auth_manager)
