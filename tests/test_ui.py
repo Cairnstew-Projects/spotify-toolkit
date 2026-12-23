@@ -119,6 +119,7 @@ class ReachableSoloist(SoloistDevice):
 
 def _service(tmp_path, manager=None, **kwargs):
     store = kwargs.pop("store", None) or RatingStore(path=tmp_path / "ratings.json")
+    kwargs.setdefault("state_path", tmp_path / "ui-state.json")
     return UIService(
         manager=manager or FakeManager(),
         store=store,
@@ -130,6 +131,7 @@ def test_playlists_payload_has_summary_and_no_tracks(tmp_path):
     service = _service(tmp_path)
     payload = service.playlists()
     assert payload == {
+        "last_playlist_id": "",
         "playlists": [
             {
                 "id": "p1",
@@ -143,8 +145,35 @@ def test_playlists_payload_has_summary_and_no_tracks(tmp_path):
                 "track_count": 2,
                 "tracks": [],
             }
-        ]
+        ],
     }
+
+
+def test_playlist_load_remembers_last_playlist_across_services(tmp_path):
+    service = _service(tmp_path)
+    service.playlist("p1")
+    assert service.playlists()["last_playlist_id"] == "p1"
+
+    reopened = _service(tmp_path)
+    assert reopened.playlists()["last_playlist_id"] == "p1"
+
+
+def test_play_playlist_remembers_last_playlist(tmp_path):
+    soloist = ReachableSoloist()
+    service = _service(tmp_path, soloist_device=soloist)
+    service.play_playlist("p000000000000000000000")
+    assert service.playlists()["last_playlist_id"] == "p000000000000000000000"
+
+
+def test_play_track_with_playlist_remembers_last_playlist(tmp_path):
+    soloist = ReachableSoloist()
+    service = _service(tmp_path, soloist_device=soloist)
+    service.play_track(
+        "spotify:track:t1",
+        playlist_ref="p000000000000000000000",
+        position=2,
+    )
+    assert service.playlists()["last_playlist_id"] == "p000000000000000000000"
 
 
 def test_playlist_detail_enriches_tracks_with_ratings(tmp_path):

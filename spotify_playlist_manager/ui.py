@@ -26,6 +26,7 @@ each track payload carries ``rating`` (number or null), ``rating_count`` and
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, Mapping
 
 from .client import PlaylistManager
@@ -34,6 +35,7 @@ from .models import NowPlaying, Playlist, Track
 from .ratings import Rating, RatingStore, apply_ratings, format_rating
 from .soloist import SoloistDevice
 from .mpris import SoloistBackend, choose_backend
+from .ui_state import UIStateStore
 from .utils import playlist_id_from_ref, track_uri_from_ref
 
 
@@ -79,6 +81,7 @@ class UIService:
         manager: PlaylistManager | None = None,
         store: RatingStore | None = None,
         soloist_device: SoloistDevice | None = None,
+        state_path: str | os.PathLike[str] | None = None,
     ) -> None:
         self._flow = flow
         self._db = db
@@ -87,6 +90,8 @@ class UIService:
         self._manager = manager
         self._store = store
         self._soloist_device = soloist_device
+        self._state_path = state_path
+        self._state: UIStateStore | None = None
 
     # -- lazy dependencies ------------------------------------------------
     @property
@@ -106,6 +111,16 @@ class UIService:
         if self._soloist_device is None:
             self._soloist_device = SoloistDevice(data_dir=self._data_dir)
         return self._soloist_device
+
+    @property
+    def state(self) -> UIStateStore:
+        if self._state is None:
+            self._state = UIStateStore(path=self._state_path)
+        return self._state
+
+    def _remember_playlist(self, playlist_id: str | None) -> None:
+        if playlist_id:
+            self.state.set_last_playlist_id(playlist_id)
 
     def playback_backend(self) -> Any:
         """Resolve the playback backend using the ``auto/soloist/web`` rule."""
@@ -144,13 +159,17 @@ class UIService:
     # -- reading ----------------------------------------------------------
     def playlists(self) -> dict[str, Any]:
         playlists = self.manager.playlists()
-        return {"playlists": [self._playlist_payload(item) for item in playlists]}
+        return {
+            "playlists": [self._playlist_payload(item) for item in playlists],
+            "last_playlist_id": self.state.last_playlist_id,
+        }
 
     def playlist(self, ref: str) -> dict[str, Any]:
         playlist = self.manager.playlist(ref, fetch_tracks=True)
         summary = self._playlist_payload(playlist)
         summary["track_count"] = len(playlist.tracks) or summary["track_count"]
         tracks = [self._track_payload(track) for track in playlist.tracks]
+        self._remember_playlist(playlist.id)
         return {"playlist": summary, "tracks": tracks}
 
     def search(self, query: str, limit: int = 20) -> dict[str, Any]:
@@ -233,6 +252,7 @@ class UIService:
         position: int | None = None,
     ) -> dict[str, Any]:
         uri = track_uri_from_ref(track_ref)
+        playlist_id = playlist_id_from_ref(playlist_ref) if playlist_ref else None
         backend = self.playback_backend()
         device_id: str | None = None
         if isinstance(backend, SoloistBackend):
@@ -252,6 +272,7 @@ class UIService:
             else:
                 self.manager.play_track(uri, device_id=device_id)
             used = "web"
+        self._remember_playlist(playlist_id)
         return {"uri": uri, "backend": used, "device_id": device_id}
 
     def play_playlist(self, ref: str) -> dict[str, Any]:
@@ -260,6 +281,7 @@ class UIService:
         backend = self.playback_backend()
         if isinstance(backend, SoloistBackend):
             backend.play(uri)
+            self._remember_playlist(playlist_id)
             return {
                 "playlist_id": playlist_id,
                 "uri": uri,
@@ -268,6 +290,7 @@ class UIService:
             }
         device_id = self._web_device_id()
         self.manager.play_context(device_id, uri)
+        self._remember_playlist(playlist_id)
         return {
             "playlist_id": playlist_id,
             "uri": uri,

@@ -17,6 +17,7 @@ Item {
     property var ratings: []
     property var ratingIndex: ({})
     property string selectedPlaylistId: ""
+    property string lastPlaylistId: ""
     readonly property int playlistTrackCount: root.tracks.length > 0
         ? root.tracks.length
         : (root.selectedPlaylist ? (root.selectedPlaylist.track_count || 0) : 0)
@@ -139,6 +140,7 @@ Item {
         if (!id || playlistProc.running)
             return;
         root.selectedPlaylistId = id;
+        root.lastPlaylistId = id;
         root.loadingPlaylist = true;
         root.errorMessage = "";
         playlistProc.command = [root.command, "ui", "playlist", id];
@@ -198,6 +200,7 @@ Item {
             args.push("--playlist", playlistId);
             if (position !== undefined && position !== null)
                 args.push("--position", String(position));
+            root.lastPlaylistId = playlistId;
         }
         root.errorMessage = "";
         playProc.command = [root.command, ...args];
@@ -207,6 +210,7 @@ Item {
     function playPlaylist(id) {
         if (!id)
             return;
+        root.lastPlaylistId = id;
         root.errorMessage = "";
         playProc.command = [root.command, "ui", "play-playlist", id];
         playProc.running = true;
@@ -273,8 +277,13 @@ Item {
                     return;
                 root.errorMessage = "";
                 root.playlists = Array.isArray(data.playlists) ? data.playlists : [];
-                if (root.selectedPlaylistId === "" && root.playlists.length > 0)
-                    root.loadPlaylist(root.playlists[0].id);
+                if (typeof data.last_playlist_id === "string")
+                    root.lastPlaylistId = data.last_playlist_id;
+                if (root.selectedPlaylistId === "" && root.playlists.length > 0) {
+                    const last = root.lastPlaylistId;
+                    const hasLast = last !== "" && root.playlists.some(item => item && item.id === last);
+                    root.loadPlaylist(hasLast ? last : root.playlists[0].id);
+                }
             }
         }
         stderr: StdioCollector {

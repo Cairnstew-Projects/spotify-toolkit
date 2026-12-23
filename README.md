@@ -310,6 +310,13 @@ Playback commands prefer a reachable Soloist daemon (`--backend auto`) and
 fall back to the Spotify Web API; rating commands write the same JSON database
 as the web app and CLI.
 
+`ui playlists` includes `last_playlist_id` (persisted in
+`$XDG_STATE_HOME/spotify-playlist-manager/ui-state.json`); loading a playlist,
+starting playlist playback, or playing a track with `--playlist` updates it.
+The Caelestia dashboard tab uses it to open the last used playlist by default,
+and its sidebar supports filtering playlists by text/visibility plus sorting by
+last used, name, or track count.
+
 ### Spotify Soloist (optional headless client)
 
 Spotify Soloist is an official headless Spotify Connect player. Its binary is
