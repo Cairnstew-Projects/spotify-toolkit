@@ -48,6 +48,36 @@ def _image_url(images: Any, *, target_width: int = 320) -> str:
     return min(sized, key=lambda item: abs(int(item[1]) - target_width))[0]
 
 
+_COVER_SIZE_WIDTHS = {
+    "small": 64,
+    "default": 300,
+    "large": 640,
+    "xlarge": 1000,
+}
+
+
+def cover_image_url(covers: Any, *, target_width: int = 320) -> str:
+    """Pick an artwork URL from Spotify Soloist's ``visual_identity.cover``.
+
+    Soloist labels cover sizes (``small``/``default``/``large``/``xlarge``)
+    instead of supplying pixel widths, so map the labels onto the same width
+    scale :func:`_image_url` already chooses from.
+    """
+    if not isinstance(covers, list):
+        return ""
+    images: list[dict[str, Any]] = []
+    for cover in covers:
+        if not isinstance(cover, dict):
+            continue
+        url = cover.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        size = cover.get("size")
+        width = _COVER_SIZE_WIDTHS.get(str(size)) if size is not None else None
+        images.append({"url": url, "width": width})
+    return _image_url(images, target_width=target_width)
+
+
 @dataclass(slots=True)
 class Track:
     """A single Spotify track (or a reference to one).

@@ -38,6 +38,22 @@ STATE = {
                     "decorations": {"identity": {"name": "Random Access Memories"}},
                 }
             },
+            "visual_identity": {
+                "cover": [
+                    {
+                        "url": "https://i.scdn.co/image/ab67616d00004851small",
+                        "size": "small",
+                    },
+                    {
+                        "url": "https://i.scdn.co/image/ab67616d00001e02default",
+                        "size": "default",
+                    },
+                    {
+                        "url": "https://i.scdn.co/image/ab67616d0000b273large",
+                        "size": "large",
+                    },
+                ]
+            },
             "playback": {"duration_ms": 337000},
         },
     },
@@ -62,6 +78,7 @@ def test_now_playing_from_soloist_maps_entities() -> None:
     assert now.track.artists == ["Daft Punk"]
     assert now.track.album == "Random Access Memories"
     assert now.track.duration_ms == 337000
+    assert now.track.image_url == "https://i.scdn.co/image/ab67616d00001e02default"
     assert now.device_name == "Kitchen"
     assert now.device_type == "Soloist"
     assert now.progress_ms == 42000

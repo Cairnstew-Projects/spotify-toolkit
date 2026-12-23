@@ -26,7 +26,7 @@ from typing import Any
 
 from .errors import SpotifyPlaylistError
 from .logging_config import RedactionFilter, log_event
-from .models import NowPlaying, PlaybackContext, Track
+from .models import NowPlaying, PlaybackContext, Track, cover_image_url
 
 _SOLOIST_LOG = logging.getLogger("spotify_playlist_manager.soloist")
 
@@ -613,6 +613,8 @@ def _entity_to_track(entity: dict[str, Any] | None) -> Track:
     parent = ((decorations.get("parent") or {}).get("entity") or {})
     parent_identity = (parent.get("decorations") or {}).get("identity") or {}
     album = str(parent_identity.get("name") or "")
+    visual_identity = decorations.get("visual_identity") or {}
+    image_url = cover_image_url(visual_identity.get("cover"))
     playback = decorations.get("playback") or {}
     try:
         duration_ms = int(playback.get("duration_ms") or 0)
@@ -625,6 +627,7 @@ def _entity_to_track(entity: dict[str, Any] | None) -> Track:
         album=album,
         uri=uri,
         duration_ms=duration_ms,
+        image_url=image_url,
     )
 
 
