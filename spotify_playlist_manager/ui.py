@@ -385,10 +385,12 @@ class UIService:
             cursor=0,
             queued=[],
             current_id=current_id,
+            created_at=time.time(),
         )
         self.shuffle_store.write(plan)
+        plan_after = plan
         try:
-            self.shuffle_coordinator.tick(now)
+            plan_after = self.shuffle_coordinator.tick(now)
         except Exception as exc:  # noqa: BLE001 - plan still saved; daemon retries
             log_event(
                 _UI_LOG,
@@ -399,12 +401,20 @@ class UIService:
                 error_type=type(exc).__name__,
                 error=str(exc)[:300],
             )
-        status = self._shuffle_status(now, plan=self.shuffle_store.read())
+        status = self._shuffle_status(now, plan=plan_after)
+        if status.get("mode") != mode:
+            # Soloist may still be reporting the previous shuffle flag just
+            # after `ctl shuffle on`; report the mode we just applied.
+            status["mode"] = mode
+            status["active_playlist_id"] = playlist_id
         status.update(
             {
-                "order_count": len(order),
+                "order_count": len(plan_after.order) or len(order),
+                "remaining": plan_after.remaining if plan_after.order else len(order),
                 "recommendation_count": sum(
-                    1 for entry in order if entry.get("recommended")
+                    1
+                    for entry in (plan_after.order or order)
+                    if entry.get("recommended")
                 ),
             }
         )
@@ -429,8 +439,11 @@ class UIService:
             return self._apply_smart_shuffle(chosen, backend, now)
         backend.set_shuffle(chosen == MODE_SHUFFLE)
         self.shuffle_store.write(ShufflePlan(mode=chosen))
-        refreshed = backend.now_playing() or now
-        payload = self._shuffle_status(refreshed)
+        payload = self._shuffle_status(now)
+        # `soloist ctl shuffle` returns before the new flag is reflected in
+        # `ctl now`, so report the mode just applied instead of re-reading.
+        payload["mode"] = chosen
+        payload["shuffle"] = chosen == MODE_SHUFFLE
         log_event(
             _UI_LOG,
             "ui.shuffle",

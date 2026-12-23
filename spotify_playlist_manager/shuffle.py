@@ -25,6 +25,7 @@ import logging
 import os
 import random
 import tempfile
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -69,6 +70,9 @@ DEFAULT_STATE_RELATIVE = Path("spotify-playlist-manager") / "shuffle-plan.json"
 REC_EVERY = 8
 MIN_RECOMMENDATION_RATING = 8.0
 MAX_RECOMMENDATIONS = 30
+# Soloist's shuffle flag propagates asynchronously after `ctl shuffle on/off`;
+# ignore a stale "off" reading for this long after creating a smart plan.
+SHUFFLE_GRACE_SECONDS = 5.0
 
 
 def normalize_mode(value: str | None) -> str:
@@ -261,6 +265,7 @@ class ShufflePlan:
     cursor: int = 0
     queued: list[str] = field(default_factory=list)
     current_id: str = ""
+    created_at: float = 0.0
     updated_at: str = ""
 
     @property
@@ -277,6 +282,7 @@ class ShufflePlan:
             "cursor": int(self.cursor),
             "queued": list(self.queued),
             "current_id": self.current_id,
+            "created_at": float(self.created_at),
             "updated_at": self.updated_at,
         }
 
@@ -313,6 +319,10 @@ class ShufflePlan:
             if isinstance(queued_raw, list)
             else []
         )
+        try:
+            created_at = float(data.get("created_at") or 0.0)
+        except (TypeError, ValueError):
+            created_at = 0.0
         return cls(
             mode=mode,
             playlist_id=str(data.get("playlist_id") or ""),
@@ -320,6 +330,7 @@ class ShufflePlan:
             cursor=min(cursor, len(entries)),
             queued=queued,
             current_id=str(data.get("current_id") or ""),
+            created_at=created_at,
             updated_at=str(data.get("updated_at") or ""),
         )
 
@@ -462,17 +473,22 @@ class ShuffleCoordinator:
                     )
                     return plan
             if plan.mode in SMART_MODES and not now.shuffle:
-                log_event(
-                    _SHUFFLE_LOG,
-                    "shuffle.deactivated",
-                    reason="shuffle_disabled",
-                    playlist_id=plan.playlist_id,
-                    current_track_id=current_id,
+                in_grace = (
+                    plan.created_at > 0
+                    and time.time() - plan.created_at < SHUFFLE_GRACE_SECONDS
                 )
-                self.store._write_unlocked(  # noqa: SLF001 - same module
-                    ShufflePlan(current_id=current_id)
-                )
-                return plan
+                if not in_grace:
+                    log_event(
+                        _SHUFFLE_LOG,
+                        "shuffle.deactivated",
+                        reason="shuffle_disabled",
+                        playlist_id=plan.playlist_id,
+                        current_track_id=current_id,
+                    )
+                    self.store._write_unlocked(  # noqa: SLF001 - same module
+                        ShufflePlan(current_id=current_id)
+                    )
+                    return plan
 
             if current_id and current_id != plan.current_id:
                 if current_id in plan.queued:
@@ -533,6 +549,7 @@ __all__ = [
     "MODE_SMART",
     "MODE_SMART_RECS",
     "REC_EVERY",
+    "SHUFFLE_GRACE_SECONDS",
     "SHUFFLE_MODES",
     "SMART_MODES",
     "ShuffleCoordinator",

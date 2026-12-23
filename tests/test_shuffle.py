@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import time
 from pathlib import Path
 
 import pytest
@@ -206,6 +207,23 @@ def test_coordinator_deactivates_when_shuffle_is_disabled(tmp_path: Path) -> Non
     ShuffleCoordinator(device, store).tick(_now("t0", shuffle=False))
     assert device.added == []
     assert store.read().mode == MODE_OFF
+
+
+def test_coordinator_ignores_stale_shuffle_flag_during_grace(tmp_path: Path) -> None:
+    store = ShufflePlanStore(path=tmp_path / "plan.json")
+    store.write(
+        ShufflePlan(
+            mode=MODE_SMART,
+            playlist_id="pl1",
+            order=[{"id": "t1", "uri": "spotify:track:t1", "name": "1", "recommended": False}],
+            current_id="t0",
+            created_at=time.time(),
+        )
+    )
+    device = FakeSoloist()
+    ShuffleCoordinator(device, store).tick(_now("t0", shuffle=False))
+    assert device.added == ["spotify:track:t1"]
+    assert store.read().mode == MODE_SMART
 
 
 def test_coordinator_waits_after_enqueue_failure(tmp_path: Path) -> None:
