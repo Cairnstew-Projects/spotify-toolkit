@@ -28,6 +28,15 @@ let
 
   soloistExec = lib.concatStringsSep " " soloistArgs;
 
+  # Soloist's bundled audio backend dlopens libpipewire and looks for
+  # client.conf in system locations; NixOS keeps both in the store, so expose
+  # them explicitly or Soloist falls back to a dummy audio driver and pauses
+  # every track immediately at 0:00.
+  soloistEnv = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+    PIPEWIRE_CONFIG_DIR = "${pkgs.pipewire}/share/pipewire";
+    LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.pipewire ];
+  };
+
   webArgs = [
     "--host" (lib.escapeShellArg cfg.web.host)
     "--port" (toString cfg.web.port)
@@ -242,6 +251,7 @@ in
         User = cfg.soloist.user;
         Restart = "on-failure";
         RestartSec = 5;
+        Environment = lib.mapAttrsToList (name: value: "${name}=${value}") soloistEnv;
       } // lib.optionalAttrs (cfg.soloist.apiKeyFile != null) {
         EnvironmentFile = cfg.soloist.apiKeyFile;
       };
@@ -255,6 +265,7 @@ in
         ExecStart = soloistExec;
         Restart = "on-failure";
         RestartSec = 5;
+        Environment = lib.mapAttrsToList (name: value: "${name}=${value}") soloistEnv;
       } // lib.optionalAttrs (cfg.soloist.apiKeyFile != null) {
         EnvironmentFile = cfg.soloist.apiKeyFile;
       };

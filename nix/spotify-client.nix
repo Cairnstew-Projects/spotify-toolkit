@@ -66,6 +66,10 @@ pkgs.writeShellApplication {
         ;;
       soloist)
         shift
+        ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          export PIPEWIRE_CONFIG_DIR=${lib.escapeShellArg "${pkgs.pipewire}/share/pipewire"}
+          export LD_LIBRARY_PATH=${lib.escapeShellArg (lib.makeLibraryPath [ pkgs.pipewire ])}
+        ''}
         exec "''${SOLOIST_BINARY:-soloist}" "$@"
         ;;
       *)
