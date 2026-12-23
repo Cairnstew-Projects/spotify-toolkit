@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from spotify_playlist_manager import cli
+from spotify_playlist_manager.errors import SpotifyPlaylistError
 from spotify_playlist_manager.models import NowPlaying, PlaybackContext, Playlist, Track
 from spotify_playlist_manager.ratings import RatingStore
+from spotify_playlist_manager.shuffle import MODE_OFF, MODE_SMART, ShufflePlan
 from spotify_playlist_manager.soloist import SoloistDevice, now_playing_from_soloist
 from spotify_playlist_manager.ui import UIService, _track_from_payload
 
@@ -124,9 +128,57 @@ class ReachableSoloist(SoloistDevice):
         self.volumes.append(int(volume))
 
 
+class ShuffleSoloist(ReachableSoloist):
+    """Reachable Soloist with a playlist context and queue/shuffle controls."""
+
+    def __init__(
+        self,
+        *,
+        playlist_id: str | None = "p1",
+        track_id: str = "t1",
+        shuffle: bool = True,
+    ) -> None:
+        super().__init__()
+        self.playlist_id = playlist_id
+        self.track_id = track_id
+        self.shuffle = shuffle
+        self.shuffles: list[bool] = []
+        self.queued: list[str] = []
+
+    def playback_state(self):
+        state = {
+            "status": "playing",
+            "item": {
+                "uri": f"spotify:track:{self.track_id}",
+                "entity_type": "track",
+                "decorations": {
+                    "identity": {"name": "One"},
+                    "playback": {"duration_ms": 1000},
+                },
+            },
+            "position": {"position_ms": 100, "speed": 1.0},
+            "volume": 50,
+            "options": {"shuffle": self.shuffle, "repeat": "off"},
+        }
+        if self.playlist_id:
+            state["context"] = {
+                "uri": f"spotify:playlist:{self.playlist_id}",
+                "entity_type": "playlist",
+            }
+        return state
+
+    def set_shuffle(self, enabled, *, check=True):
+        self.shuffle = bool(enabled)
+        self.shuffles.append(bool(enabled))
+
+    def add_to_queue(self, uri, *, check=True):
+        self.queued.append(uri)
+
+
 def _service(tmp_path, manager=None, **kwargs):
     store = kwargs.pop("store", None) or RatingStore(path=tmp_path / "ratings.json")
     kwargs.setdefault("state_path", tmp_path / "ui-state.json")
+    kwargs.setdefault("shuffle_path", tmp_path / "shuffle-plan.json")
     # Keep tests independent of a real Soloist binary/daemon on the host.
     kwargs.setdefault("soloist_device", UnreachableSoloist())
     return UIService(
@@ -402,6 +454,84 @@ def test_now_includes_track_rating(tmp_path):
     assert payload["playing"] is True
     assert payload["now"]["track"]["id"] == "t1"
     assert payload["now"]["track"]["rating"] == 7.0
+
+
+def test_shuffle_status_and_basic_modes(tmp_path):
+    soloist = ShuffleSoloist(shuffle=False)
+    service = _service(tmp_path, soloist_device=soloist)
+    status = service.shuffle()
+    assert status == {
+        "mode": "off",
+        "playlist_id": "p1",
+        "available": True,
+        "shuffle": False,
+    }
+    enabled = service.shuffle("shuffle")
+    assert enabled["mode"] == "shuffle"
+    assert enabled["shuffle"] is True
+    assert soloist.shuffles == [True]
+    disabled = service.shuffle("off")
+    assert disabled["mode"] == "off"
+    assert soloist.shuffles == [True, False]
+
+
+def test_smart_shuffle_builds_plan_and_queues_next_track(tmp_path):
+    soloist = ShuffleSoloist(shuffle=False)
+    service = _service(tmp_path, soloist_device=soloist)
+    service.store.set_rating(Track(id="t2", name="Two"), 10)
+    payload = service.shuffle("smart")
+    assert payload["mode"] == MODE_SMART
+    assert payload["playlist_id"] == "p1"
+    assert payload["order_count"] == 1
+    assert payload["remaining"] == 1
+    plan = service.shuffle_store.read()
+    assert plan.mode == MODE_SMART
+    assert [entry["id"] for entry in plan.order] == ["t2"]
+    assert soloist.queued == ["spotify:track:t2"]
+    assert plan.queued == ["t2"]
+    assert plan.cursor == 1
+
+
+def test_smart_shuffle_with_recommendations_adds_rated_outsider(tmp_path):
+    soloist = ShuffleSoloist(shuffle=True)
+    service = _service(tmp_path, soloist_device=soloist)
+    service.store.set_rating(
+        Track(id="t9", name="Rated Outside", uri="spotify:track:t9"), 9
+    )
+    payload = service.shuffle("smart_recs")
+    assert payload["mode"] == "smart_recs"
+    assert payload["recommendation_count"] == 1
+    plan = service.shuffle_store.read()
+    assert [entry["id"] for entry in plan.order] == ["t2", "t9"]
+    assert plan.order[1]["recommended"] is True
+
+
+def test_smart_shuffle_requires_playing_playlist(tmp_path):
+    soloist = ShuffleSoloist(playlist_id=None)
+    service = _service(tmp_path, soloist_device=soloist)
+    with pytest.raises(SpotifyPlaylistError, match="playlist"):
+        service.shuffle("smart")
+
+
+def test_play_playlist_drops_smart_plan_from_other_playlist(tmp_path):
+    soloist = ShuffleSoloist(shuffle=True)
+    service = _service(tmp_path, soloist_device=soloist)
+    service.shuffle_store.write(
+        ShufflePlan(
+            mode=MODE_SMART,
+            playlist_id="p_other",
+            order=[
+                {
+                    "id": "tx",
+                    "uri": "spotify:track:tx",
+                    "name": "X",
+                    "recommended": False,
+                }
+            ],
+        )
+    )
+    service.play_playlist("p000000000000000000000")
+    assert service.shuffle_store.read().mode == MODE_OFF
 
 
 def test_track_from_payload_accepts_ui_shape():

@@ -275,6 +275,7 @@ spotify ui search "query" --limit 40 # track search
 spotify ui play <track> [--playlist <ref> --position N]
 spotify ui play-playlist <ref>
 spotify ui volume <0-100>            # Spotify playback volume
+spotify ui shuffle [off|shuffle|smart|smart_recs]  # query or set shuffle mode
 spotify ui rate 8 --track-json '{...}'
 spotify ui rate-current 9
 spotify ui ratings --limit 100
@@ -282,6 +283,29 @@ spotify ui remove-rating <track-id>
 spotify ui sync <playlist> [--dry-run]
 spotify ui now
 ```
+
+### Shuffle modes
+
+`spotify ui shuffle` (no argument) returns the current mode plus whether a
+playlist is playing. `ui shuffle off|shuffle` uses Soloist's binary shuffle
+flag. `smart` and `smart_recs` require a playing playlist and Soloist:
+
+- `smart` orders the playlist by a rating-weighted shuffle (higher-rated songs
+  are more likely to come sooner, every song plays once per cycle) and excludes
+  the current track.
+- `smart_recs` also mixes in recommendations from the user's Spotify top tracks
+  and locally rated songs (rating >= 8) that are not already in the playlist.
+
+Smart plans are stored in
+`$XDG_STATE_HOME/spotify-playlist-manager/shuffle-plan.json`. The MPRIS bridge
+(the always-running playback daemon) calls the coordinator on each poll and
+keeps one track ahead in Soloist's manual queue via `soloist ctl add-to-queue`.
+The playlist remains the playing context, so current playback is not restarted;
+switching playlists or turning shuffle off deactivates the plan. Soloist's
+local API cannot toggle Spotify's native Smart Shuffle
+(`context_enhancement = RECOMMENDATION`, sent only by official Spotify clients),
+so these smart modes are local behaviours rather than Spotify's own rec engine.
+The Caelestia player bar exposes them through its shuffle button menu.
 
 ## NixOS / Home Manager integration
 

@@ -441,6 +441,24 @@ def test_soloist_and_web_backends_delegate() -> None:
     client.repeat.assert_called_once_with("off")
 
 
+def test_controller_refresh_ticks_shuffle_coordinator_for_soloist_only() -> None:
+    from unittest.mock import MagicMock
+
+    coordinator = MagicMock()
+    # A plain FakeBackend is not the Soloist backend.
+    MprisController(FakeBackend(_now()), shuffle_coordinator=coordinator).refresh()
+    coordinator.tick.assert_not_called()
+
+    device = MagicMock()
+    device.now_playing.return_value = _now()
+    controller = MprisController(
+        SoloistBackend(device), shuffle_coordinator=coordinator
+    )
+    controller.refresh()
+    coordinator.tick.assert_called_once()
+    assert coordinator.tick.call_args.args[0].track.id == "4uLU6hMCjMI75M1A2tKUQC"
+
+
 def test_dbus_interface_classes_are_available() -> None:
     pytest.importorskip("dbus_next")
     from spotify_playlist_manager.mpris import _interface_classes

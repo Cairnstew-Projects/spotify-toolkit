@@ -12,6 +12,7 @@ Every command writes one JSON document to stdout::
     spotify-playlist-manager ui play <track-uri> [--playlist <ref> --position N]
     spotify-playlist-manager ui play-playlist <ref>
     spotify-playlist-manager ui volume <0-100>
+    spotify-playlist-manager ui shuffle [off|shuffle|smart|smart_recs]
     spotify-playlist-manager ui rate 8 --track-json '{"id": ...}'
     spotify-playlist-manager ui rate-current 9
     spotify-playlist-manager ui ratings --limit 100
@@ -39,6 +40,20 @@ from .models import NowPlaying, Playlist, Track
 from .ratings import Rating, RatingStore, apply_ratings, format_rating
 from .soloist import SoloistDevice
 from .mpris import SoloistBackend, choose_backend
+from .shuffle import (
+    MAX_RECOMMENDATIONS,
+    MODE_OFF,
+    MODE_SHUFFLE,
+    MODE_SMART_RECS,
+    REC_EVERY,
+    SMART_MODES,
+    ShuffleCoordinator,
+    ShufflePlan,
+    ShufflePlanStore,
+    build_smart_order,
+    collect_recommendations,
+    normalize_mode,
+)
 from .ui_state import UIStateStore
 from .utils import playlist_id_from_ref, track_uri_from_ref
 
@@ -88,6 +103,7 @@ class UIService:
         store: RatingStore | None = None,
         soloist_device: SoloistDevice | None = None,
         state_path: str | os.PathLike[str] | None = None,
+        shuffle_path: str | os.PathLike[str] | None = None,
     ) -> None:
         self._flow = flow
         self._db = db
@@ -97,7 +113,9 @@ class UIService:
         self._store = store
         self._soloist_device = soloist_device
         self._state_path = state_path
+        self._shuffle_path = shuffle_path
         self._state: UIStateStore | None = None
+        self._shuffle_store: ShufflePlanStore | None = None
 
     # -- lazy dependencies ------------------------------------------------
     @property
@@ -123,6 +141,16 @@ class UIService:
         if self._state is None:
             self._state = UIStateStore(path=self._state_path)
         return self._state
+
+    @property
+    def shuffle_store(self) -> ShufflePlanStore:
+        if self._shuffle_store is None:
+            self._shuffle_store = ShufflePlanStore(path=self._shuffle_path)
+        return self._shuffle_store
+
+    @property
+    def shuffle_coordinator(self) -> ShuffleCoordinator:
+        return ShuffleCoordinator(self.soloist_device, self.shuffle_store)
 
     def _remember_playlist(self, playlist_id: str | None) -> None:
         if playlist_id:
@@ -248,6 +276,174 @@ class UIService:
     def current_playback(self) -> NowPlaying | None:
         return self.playback_backend().now_playing()
 
+    # -- shuffle modes ----------------------------------------------------
+    def _shuffle_status(
+        self,
+        now: NowPlaying | None,
+        *,
+        plan: ShufflePlan | None = None,
+    ) -> dict[str, Any]:
+        active_plan = plan if plan is not None else self.shuffle_store.read()
+        playlist_id = now.context_playlist_id if now is not None else ""
+        mode = MODE_OFF
+        smart_active = (
+            active_plan.mode in SMART_MODES
+            and bool(active_plan.order)
+            and bool(playlist_id)
+            and active_plan.playlist_id == playlist_id
+        )
+        if smart_active:
+            mode = active_plan.mode
+        elif now is not None and now.shuffle:
+            mode = MODE_SHUFFLE
+        payload: dict[str, Any] = {
+            "mode": mode,
+            "playlist_id": playlist_id,
+            "available": bool(playlist_id),
+            "shuffle": bool(now.shuffle) if now is not None else False,
+        }
+        if smart_active:
+            payload["active_playlist_id"] = active_plan.playlist_id
+            payload["order_count"] = len(active_plan.order)
+            payload["remaining"] = active_plan.remaining
+            payload["recommendation_count"] = sum(
+                1 for entry in active_plan.order if entry.get("recommended")
+            )
+        return payload
+
+    def _apply_smart_shuffle(
+        self,
+        mode: str,
+        backend: Any,
+        now: NowPlaying | None,
+    ) -> dict[str, Any]:
+        if not isinstance(backend, SoloistBackend):
+            raise SpotifyPlaylistError(
+                "Smart shuffle requires the Soloist playback backend"
+            )
+        playlist_id = now.context_playlist_id if now is not None else ""
+        if not playlist_id:
+            raise SpotifyPlaylistError(
+                "Smart shuffle requires a playlist to be playing"
+            )
+        playlist = self.manager.playlist(playlist_id, fetch_tracks=True)
+        tracks = playlist.tracks
+        if not tracks:
+            raise SpotifyPlaylistError(
+                "The playing playlist has no tracks to smart shuffle"
+            )
+        ratings: dict[str, float] = {}
+        for track in tracks:
+            if not track.id:
+                continue
+            rating = self.store.get_rating(track.id)
+            if rating is not None:
+                ratings[track.id] = rating
+        current_id = now.track.id if now is not None else ""
+        recommendations: list[Track] = []
+        if mode == MODE_SMART_RECS:
+            rec_limit = max(
+                1,
+                min(
+                    MAX_RECOMMENDATIONS,
+                    max(1, len(tracks) // REC_EVERY),
+                ),
+            )
+            exclude = {track.id for track in tracks if track.id}
+            if current_id:
+                exclude.add(current_id)
+            recommendations = collect_recommendations(
+                self.manager,
+                self.store,
+                exclude_ids=exclude,
+                limit=rec_limit,
+            )
+        order = build_smart_order(
+            tracks,
+            ratings,
+            current_track_id=current_id,
+            recommendations=recommendations,
+            rec_every=REC_EVERY,
+        )
+        if not order:
+            raise SpotifyPlaylistError(
+                "No playable tracks available for smart shuffle"
+            )
+        backend.set_shuffle(True)
+        # Re-read so the coordinator sees shuffle=True (it deactivates a smart
+        # plan when shuffle is turned off externally).
+        now = backend.now_playing() or now
+        if now is not None and now.track.id and now.track.id != current_id:
+            current_id = now.track.id
+            filtered = [entry for entry in order if entry.get("id") != current_id]
+            if filtered:
+                order = filtered
+        plan = ShufflePlan(
+            mode=mode,
+            playlist_id=playlist_id,
+            order=order,
+            cursor=0,
+            queued=[],
+            current_id=current_id,
+        )
+        self.shuffle_store.write(plan)
+        try:
+            self.shuffle_coordinator.tick(now)
+        except Exception as exc:  # noqa: BLE001 - plan still saved; daemon retries
+            log_event(
+                _UI_LOG,
+                "ui.shuffle_enqueue_failed",
+                level="WARNING",
+                mode=mode,
+                playlist_id=playlist_id,
+                error_type=type(exc).__name__,
+                error=str(exc)[:300],
+            )
+        status = self._shuffle_status(now, plan=self.shuffle_store.read())
+        status.update(
+            {
+                "order_count": len(order),
+                "recommendation_count": sum(
+                    1 for entry in order if entry.get("recommended")
+                ),
+            }
+        )
+        log_event(
+            _UI_LOG,
+            "ui.shuffle",
+            mode=mode,
+            playlist_id=playlist_id,
+            order_count=len(order),
+            recommendation_count=status["recommendation_count"],
+        )
+        return status
+
+    def shuffle(self, mode: str | None = None) -> dict[str, Any]:
+        """Query or change the shuffle mode for the playing context."""
+        backend = self.playback_backend()
+        now = backend.now_playing()
+        if mode is None or not str(mode).strip() or str(mode).strip().lower() == "status":
+            return self._shuffle_status(now)
+        chosen = normalize_mode(str(mode))
+        if chosen in SMART_MODES:
+            return self._apply_smart_shuffle(chosen, backend, now)
+        backend.set_shuffle(chosen == MODE_SHUFFLE)
+        self.shuffle_store.write(ShufflePlan(mode=chosen))
+        refreshed = backend.now_playing() or now
+        payload = self._shuffle_status(refreshed)
+        log_event(
+            _UI_LOG,
+            "ui.shuffle",
+            mode=chosen,
+            playlist_id=payload.get("playlist_id", ""),
+        )
+        return payload
+
+    def _drop_smart_plan_for(self, playlist_id: str) -> None:
+        plan = self.shuffle_store.read()
+        if plan.mode in SMART_MODES and plan.playlist_id != playlist_id:
+            self.shuffle_store.write(ShufflePlan(mode=MODE_OFF))
+
     def ratings(self, limit: int = 100) -> dict[str, Any]:
         entries = self.store.all_ratings(limit=max(0, int(limit)))
         log_event(
@@ -370,6 +566,7 @@ class UIService:
                 self.manager.play_track(uri, device_id=device_id)
             used = "web"
         self._remember_playlist(playlist_id)
+        self._drop_smart_plan_for(playlist_id or "")
         log_event(
             _UI_LOG,
             "ui.play_track",
@@ -384,6 +581,7 @@ class UIService:
     def play_playlist(self, ref: str) -> dict[str, Any]:
         playlist_id = playlist_id_from_ref(ref)
         uri = f"spotify:playlist:{playlist_id}"
+        self._drop_smart_plan_for(playlist_id)
         backend = self.playback_backend()
         if isinstance(backend, SoloistBackend):
             backend.play(uri)
@@ -594,6 +792,18 @@ def add_parser(subparsers: Any) -> Any:
     p = ui.add_parser("now", help="show current playback snapshot")
     p.set_defaults(func=cmd_ui, needs_manager=False)
 
+    p = ui.add_parser(
+        "shuffle",
+        help="show or set shuffle mode (off/shuffle/smart/smart_recs)",
+    )
+    p.add_argument(
+        "mode",
+        nargs="?",
+        default=None,
+        help="off, shuffle, smart, smart_recs (omit to query)",
+    )
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
     return parser
 
 
@@ -627,7 +837,7 @@ def _ui_args_summary(args: Any) -> dict[str, Any]:
     keys = (
         "playlist", "track", "query", "score", "volume", "limit",
         "position", "dry_run", "db", "data_dir", "backend", "flow",
-        "track_id",
+        "track_id", "mode",
     )
     summary: dict[str, Any] = {}
     for key in keys:
@@ -647,7 +857,8 @@ def _ui_result_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
         "playlist_id", "backend", "device_id", "volume", "rating",
         "count", "score", "total", "changed", "rated_count",
         "unrated_count", "dry_run", "playing", "query", "removed",
-        "last_playlist_id", "track_id",
+        "last_playlist_id", "track_id", "mode", "available", "shuffle",
+        "order_count", "remaining", "recommendation_count",
     ):
         if key in payload:
             summary[key] = payload[key]
@@ -721,6 +932,8 @@ def cmd_ui(mgr: PlaylistManager | None, args: Any) -> None:
         payload = service.sync(args.playlist, dry_run=args.dry_run)
     elif action == "now":
         payload = service.now()
+    elif action == "shuffle":
+        payload = service.shuffle(args.mode)
     else:  # pragma: no cover - argparse restricts actions
         raise ValueError(f"unknown ui action: {action}")
     log_event(

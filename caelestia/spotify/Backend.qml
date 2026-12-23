@@ -28,6 +28,10 @@ Item {
     property bool loadingRatings: false
     property bool ratingInFlight: false
     property bool syncInFlight: false
+    property bool shuffleInFlight: false
+    property string shuffleMode: "off"
+    property string shufflePlaylistId: ""
+    property bool shuffleAvailable: false
     property string errorMessage: ""
     property string infoMessage: ""
 
@@ -212,10 +216,36 @@ Item {
         ratingsProc.running = true;
     }
 
+    function _applyShuffleState(data) {
+        root.shuffleMode = typeof data.mode === "string" ? data.mode : "off";
+        root.shuffleAvailable = !!data.available;
+        root.shufflePlaylistId = typeof data.playlist_id === "string" ? data.playlist_id : "";
+    }
+
+    function loadShuffleState() {
+        if (shuffleStatusProc.running)
+            return;
+        root._log("ui shuffle");
+        shuffleStatusProc.command = [root.command, "ui", "shuffle"];
+        shuffleStatusProc.running = true;
+    }
+
+    function setShuffleMode(mode) {
+        if (!mode || root.shuffleInFlight)
+            return;
+        root._log("ui shuffle " + mode);
+        root.shuffleInFlight = true;
+        root.errorMessage = "";
+        root.infoMessage = "";
+        shuffleProc.command = [root.command, "ui", "shuffle", mode];
+        shuffleProc.running = true;
+    }
+
     function refreshAll() {
         root._log("refresh all");
         root.loadPlaylists();
         root.loadRatings();
+        root.loadShuffleState();
         if (root.selectedPlaylistId)
             root.loadPlaylist(root.selectedPlaylistId);
         if (root.searchQuery.trim().length > 0)
@@ -421,6 +451,40 @@ Item {
     }
 
     Process {
+        id: shuffleStatusProc
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const data = root._parse(text, shuffleStatusErr.text);
+                if (!data)
+                    return;
+                root._applyShuffleState(data);
+            }
+        }
+        stderr: StdioCollector {
+            id: shuffleStatusErr
+        }
+    }
+
+    Process {
+        id: shuffleProc
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const data = root._parse(text, shuffleErr.text);
+                if (!data)
+                    return;
+                root.errorMessage = "";
+                root._applyShuffleState(data);
+            }
+        }
+        stderr: StdioCollector {
+            id: shuffleErr
+        }
+        onExited: root.shuffleInFlight = false
+    }
+
+    Process {
         id: playProc
 
         stderr: StdioCollector {
@@ -429,6 +493,8 @@ Item {
         onExited: code => {
             if (code !== 0)
                 root._setErrorFrom(playErr.text);
+            else
+                root.loadShuffleState();
         }
     }
 

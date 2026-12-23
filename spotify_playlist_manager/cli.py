@@ -691,14 +691,17 @@ def cmd_mpris(mgr: PlaylistManager | None, args: argparse.Namespace) -> None:
         run_mpris,
     )
     from spotify_playlist_manager.soloist import SoloistDevice
+    from spotify_playlist_manager.shuffle import ShuffleCoordinator, ShufflePlanStore
 
     device = SoloistDevice(data_dir=args.data_dir)
     backend = choose_mpris_backend(args.backend, soloist_device=device)
+    coordinator = ShuffleCoordinator(device, ShufflePlanStore())
     run_mpris(
         backend,
         identity=args.identity or DEFAULT_IDENTITY,
         bus_name=args.bus_name or DEFAULT_BUS_NAME,
         interval=args.interval,
+        shuffle_coordinator=coordinator,
     )
 
 

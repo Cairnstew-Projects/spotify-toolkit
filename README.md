@@ -303,6 +303,7 @@ spotify-playlist-manager ui search "instant crush" --limit 20
 spotify-playlist-manager ui play <track-uri> [--playlist <playlist> --position N]
 spotify-playlist-manager ui play-playlist <playlist>
 spotify-playlist-manager ui volume <0-100>
+spotify-playlist-manager ui shuffle [off|shuffle|smart|smart_recs]
 spotify-playlist-manager ui rate 8 --track-json '{"id":"...","name":"..."}'
 spotify-playlist-manager ui rate-current 9
 spotify-playlist-manager ui ratings --limit 100
@@ -325,6 +326,15 @@ volume sound bar backed by `ui volume` (Soloist local when available, otherwise
 the Web API with a single request per slider release). See
 [docs/desktop-client.md](docs/desktop-client.md) for the full desktop guide,
 logging/event reference, and request-budget details.
+
+`ui shuffle` adds shuffle modes for playlist playback. Soloist only exposes a
+binary shuffle flag and does not implement Spotify's Connect `set_options`
+Smart Shuffle command, so `smart` builds a rating-weighted order of the playing
+playlist and `smart_recs` mixes in recommendations from the user's top tracks
+and highly rated songs (excluding tracks already in the playlist). Smart plans
+live in `$XDG_STATE_HOME/spotify-playlist-manager/shuffle-plan.json`; the long
+running MPRIS service keeps one track queued ahead with `soloist ctl
+add-to-queue` as tracks change, so the playlist context is preserved.
 
 ### Structured logging
 

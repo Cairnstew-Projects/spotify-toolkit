@@ -497,10 +497,12 @@ class MprisController:
         *,
         identity: str = DEFAULT_IDENTITY,
         desktop_entry: str = DEFAULT_DESKTOP_ENTRY,
+        shuffle_coordinator: Any = None,
     ) -> None:
         self.backend = backend
         self.identity = identity or DEFAULT_IDENTITY
         self.desktop_entry = desktop_entry or DEFAULT_DESKTOP_ENTRY
+        self.shuffle_coordinator = shuffle_coordinator
         self.state = MprisState()
         self.on_quit: Any = None
         self._captured_at = time.monotonic()
@@ -555,6 +557,22 @@ class MprisController:
         old_state = self.state
         self.state = new_state
         self._captured_at = time.monotonic()
+
+        if (
+            now is not None
+            and self.shuffle_coordinator is not None
+            and backend_name(self.backend) == "SoloistBackend"
+        ):
+            try:
+                self.shuffle_coordinator.tick(now)
+            except Exception as exc:  # noqa: BLE001 - never break MPRIS polling
+                log_event(
+                    _MPRIS_LOG,
+                    "mpris.shuffle_tick_failed",
+                    level="WARNING",
+                    error_type=type(exc).__name__,
+                    error=str(exc)[:300],
+                )
 
         changed: dict[str, Any] = {}
         for name, attr in (
@@ -1116,10 +1134,14 @@ def run_mpris(
     desktop_entry: str = DEFAULT_DESKTOP_ENTRY,
     bus_name: str = DEFAULT_BUS_NAME,
     interval: float = 1.0,
+    shuffle_coordinator: Any = None,
 ) -> None:
     """Run the MPRIS bridge until SIGINT/SIGTERM or a D-Bus Quit call."""
     controller = MprisController(
-        backend, identity=identity, desktop_entry=desktop_entry
+        backend,
+        identity=identity,
+        desktop_entry=desktop_entry,
+        shuffle_coordinator=shuffle_coordinator,
     )
     bridge = MprisBridge(controller, bus_name=bus_name, interval=interval)
     asyncio.run(bridge.run())

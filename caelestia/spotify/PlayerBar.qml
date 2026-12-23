@@ -51,6 +51,38 @@ StyledRect {
         ? (root.ratingEntry.rating_text || String(root.ratingEntry.rating))
         : ""
     readonly property bool ratingBusy: !root.hasTarget || (root.backend ? root.backend.ratingInFlight : false)
+    readonly property string shuffleMode: root.backend ? (root.backend.shuffleMode || "off") : "off"
+
+    readonly property list<MenuItem> shuffleMenuItems: [
+        MenuItem {
+            text: Tr.tr("Shuffle off")
+            icon: "shuffle"
+            value: "off"
+        },
+        MenuItem {
+            text: Tr.tr("Shuffle")
+            icon: "shuffle"
+            value: "shuffle"
+        },
+        MenuItem {
+            text: Tr.tr("Smart shuffle")
+            icon: "auto_awesome"
+            value: "smart"
+        },
+        MenuItem {
+            text: Tr.tr("Smart shuffle + recommendations")
+            icon: "recommend"
+            value: "smart_recs"
+        }
+    ]
+
+    function shuffleIcon() {
+        if (root.shuffleMode === "smart")
+            return "auto_awesome";
+        if (root.shuffleMode === "smart_recs")
+            return "recommend";
+        return "shuffle";
+    }
 
     implicitHeight: 148
     color: Colours.tPalette.m3surfaceContainer
@@ -145,6 +177,16 @@ StyledRect {
                     Layout.fillWidth: true
                     Layout.topMargin: Tokens.spacing.extraSmall
                     spacing: Tokens.spacing.extraSmall
+
+                    IconButton {
+                        id: shuffleButton
+                        type: root.shuffleMode !== "off" ? IconButton.Tonal : IconButton.Text
+                        icon: root.shuffleIcon()
+                        isRound: true
+                        font: Tokens.font.icon.small
+                        disabled: !root.backend || root.backend.shuffleInFlight
+                        onClicked: shuffleMenu.expanded = !shuffleMenu.expanded
+                    }
 
                     IconButton {
                         type: IconButton.Tonal
@@ -296,6 +338,20 @@ StyledRect {
                 busy: root.ratingBusy
                 onRateRequested: score => root.submitRating(score)
             }
+        }
+    }
+
+    Menu {
+        id: shuffleMenu
+        attachTo: shuffleButton
+        attachSideY: Menu.Top
+        thisSideY: Menu.Bottom
+        marginY: Tokens.spacing.small
+        items: root.shuffleMenuItems
+        active: root.shuffleMenuItems.find(item => item.value === root.shuffleMode) ?? null
+        onItemSelected: item => {
+            if (root.backend && item.value)
+                root.backend.setShuffleMode(item.value);
         }
     }
 }
