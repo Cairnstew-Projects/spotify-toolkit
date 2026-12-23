@@ -244,10 +244,20 @@ in
 
   config = lib.mkIf cfg.enable (
     let
+      # home-manager renders a list-valued systemd directive as repeated
+      # `<Key>=` lines, which systemd rejects for ExecStart=/ExecStartPre=
+      # ("Service has more than one ExecStart= setting"). An argv list must be
+      # joined into one quoted command line instead. `{ raw = ...; }` entries
+      # are left unquoted so systemd still expands `$VAR`/`${VAR}`.
+      mkExec = argv:
+        lib.concatMapStringsSep " "
+          (a: if builtins.isAttrs a then a.raw else lib.escapeShellArg a)
+          argv;
+
       soloistExec = [ cfg.soloist.binary ]
         ++ [ "-n" cfg.soloist.deviceName "-D" cfg.soloist.dataDir "-C" cfg.soloist.cacheDir "-w" cfg.soloist.ws ]
         ++ lib.optionals (cfg.soloist.audioDevice != null) [ "-d" cfg.soloist.audioDevice ]
-        ++ lib.optionals (cfg.soloist.apiKeyFile != null) [ "-k" "\${SOLOIST_API_KEY}" ]
+        ++ lib.optionals (cfg.soloist.apiKeyFile != null) [ "-k" { raw = "\${SOLOIST_API_KEY}"; } ]
         ++ cfg.soloist.extraArgs;
 
       webExec = [
@@ -331,8 +341,8 @@ in
           Wants = [ "network-online.target" ];
         };
         Service = {
-          ExecStartPre = [ "${pkgs.coreutils}/bin/mkdir" "-p" cfg.soloist.dataDir cfg.soloist.cacheDir ];
-          ExecStart = soloistExec;
+          ExecStartPre = mkExec [ "${pkgs.coreutils}/bin/mkdir" "-p" cfg.soloist.dataDir cfg.soloist.cacheDir ];
+          ExecStart = mkExec soloistExec;
           Restart = "on-failure";
           RestartSec = 5;
         } // lib.optionalAttrs (cfg.soloist.apiKeyFile != null) {
@@ -348,7 +358,7 @@ in
           Wants = [ "network-online.target" ];
         };
         Service = {
-          ExecStart = webExec;
+          ExecStart = mkExec webExec;
           Restart = "on-failure";
           RestartSec = 5;
         } // lib.optionalAttrs (cfg.envFile != null) {
@@ -365,7 +375,7 @@ in
           After = [ "spotify-soloist.service" "graphical-session.target" ];
         };
         Service = {
-          ExecStart = mprisExec;
+          ExecStart = mkExec mprisExec;
           Restart = "on-failure";
           RestartSec = 5;
         } // lib.optionalAttrs (cfg.envFile != null) {
