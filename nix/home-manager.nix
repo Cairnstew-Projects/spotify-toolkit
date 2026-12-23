@@ -272,6 +272,8 @@ in
           LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.pipewire ];
         };
 
+      soloistPrestart = import ./soloist-prestart.nix { inherit pkgs; };
+
       soloistExec = [ cfg.soloist.binary ]
         ++ [ "-n" cfg.soloist.deviceName "-D" cfg.soloist.dataDir "-C" cfg.soloist.cacheDir "-w" cfg.soloist.ws ]
         ++ lib.optionals (cfg.soloist.audioDevice != null) [ "-d" cfg.soloist.audioDevice ]
@@ -372,7 +374,11 @@ in
           Wants = [ "network-online.target" ];
         };
         Service = {
-          ExecStartPre = mkExec [ "${pkgs.coreutils}/bin/mkdir" "-p" cfg.soloist.dataDir cfg.soloist.cacheDir ];
+          ExecStartPre = mkExec [
+            "${soloistPrestart}/bin/spotify-soloist-prestart"
+            cfg.soloist.dataDir
+            cfg.soloist.cacheDir
+          ];
           ExecStart = mkExec soloistExec;
           Restart = "on-failure";
           RestartSec = 5;

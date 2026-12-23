@@ -332,6 +332,13 @@ Soloist service so its bundled audio driver can open PipeWire on NixOS.
   `playback_error_audio_driver`. The service must inherit
   `PIPEWIRE_CONFIG_DIR` and `LD_LIBRARY_PATH` from the module (fixed upstream
   in `d6ddc98`).
+- **Soloist logs `login failed: make sure the API key is valid` on boot**:
+  the user service can start before DNS/network is ready, and Soloist only
+  attempts login once. The module's `spotify-soloist-prestart` waits up to 60 s
+  for `accounts.spotify.com` to resolve (and retries via systemd if it fails)
+  before starting Soloist; restart `spotify-soloist` after updating from an
+  older generation that lacked the prestart wait. The MPRIS auto backend
+  switches to Soloist on its next probe once login succeeds.
 - **`Spm-Soloist` is not shown by the phone app**: the daemon binds a random
   TCP pairing port each launch; allow it through the firewall (dynamic rule
   service in the NixOS config) and pair once from a Spotify app on the same

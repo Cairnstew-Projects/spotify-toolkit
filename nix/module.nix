@@ -49,6 +49,8 @@ let
 
   webExec = "${cfg.package}/bin/spotify-playlist-manager web "
     + lib.concatStringsSep " " webArgs;
+
+  soloistPrestart = import ./soloist-prestart.nix { inherit pkgs; };
 in
 {
   options.services.spotify-playlist-manager = {
@@ -256,6 +258,11 @@ in
       after = [ "network-online.target" "sound.target" ];
       wants = [ "network-online.target" ];
       serviceConfig = {
+        ExecStartPre = lib.escapeShellArgs [
+          "${soloistPrestart}/bin/spotify-soloist-prestart"
+          cfg.soloist.dataDir
+          cfg.soloist.cacheDir
+        ];
         ExecStart = soloistExec;
         User = cfg.soloist.user;
         Restart = "on-failure";
@@ -271,6 +278,11 @@ in
       description = "Spotify Soloist headless Connect client";
       wantedBy = [ "default.target" ];
       serviceConfig = {
+        ExecStartPre = lib.escapeShellArgs [
+          "${soloistPrestart}/bin/spotify-soloist-prestart"
+          cfg.soloist.dataDir
+          cfg.soloist.cacheDir
+        ];
         ExecStart = soloistExec;
         Restart = "on-failure";
         RestartSec = 5;
