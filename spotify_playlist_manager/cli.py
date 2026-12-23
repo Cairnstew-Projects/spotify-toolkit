@@ -12,6 +12,7 @@ import sys
 
 from spotify_playlist_manager import PlaylistManager
 from spotify_playlist_manager.logging_config import setup_logging, _xdg_state_dir
+from spotify_playlist_manager import ui as ui_cli
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -273,6 +274,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--identity", default=None, help="MPRIS Identity (default: Spotify)")
     p.add_argument("--bus-name", default=None, help="MPRIS bus name")
     p.set_defaults(func=cmd_mpris, needs_manager=False)
+
+    # -- desktop UI JSON surface ------------------------------------------
+    ui_cli.add_parser(sub)
 
     return parser
 

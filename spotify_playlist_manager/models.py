@@ -18,6 +18,36 @@ def _artist_names(artists: Any) -> list[str]:
     return [a.get("name", "") for a in artists]  # type: ignore[union-attr]
 
 
+def _image_url(images: Any, *, target_width: int = 320) -> str:
+    """Pick a reasonable artwork URL from a Spotify ``images`` list.
+
+    Spotify orders images largest to smallest (typically 640/300/64).  Choose
+    the entry closest to *target_width* so list thumbnails stay light without
+    falling back to the 64px crop everywhere; fall back to the first URL when
+    no width metadata is present.
+    """
+    if not isinstance(images, list):
+        return ""
+    candidates: list[tuple[str, int | None]] = []
+    for image in images:
+        if not isinstance(image, dict):
+            continue
+        url = image.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        try:
+            width = int(image.get("width")) if image.get("width") is not None else None
+        except (TypeError, ValueError):
+            width = None
+        candidates.append((url, width))
+    if not candidates:
+        return ""
+    sized = [(url, width) for url, width in candidates if width is not None]
+    if not sized:
+        return candidates[0][0]
+    return min(sized, key=lambda item: abs(int(item[1]) - target_width))[0]
+
+
 @dataclass(slots=True)
 class Track:
     """A single Spotify track (or a reference to one).
@@ -32,6 +62,7 @@ class Track:
     album: str = ""
     uri: str = ""
     duration_ms: int = 0
+    image_url: str = ""
 
     @staticmethod
     def _unwrap(payload: Any) -> Any:
@@ -55,13 +86,17 @@ class Track:
         payload = cls._unwrap(item)
         if not isinstance(payload, dict) or payload.get("type") != "track":
             return cls(id="", name="(unknown)", artists=[]) 
+        album_data = payload.get("album") or {}
         return cls(
             id=payload.get("id") or "",
             name=payload.get("name") or "",
             artists=_artist_names(payload.get("artists")),
-            album=(payload.get("album") or {}).get("name", ""),
+            album=album_data.get("name", "") if isinstance(album_data, dict) else "",
             uri=payload.get("uri") or "",
             duration_ms=int(payload.get("duration_ms") or 0),
+            image_url=_image_url(
+                album_data.get("images") if isinstance(album_data, dict) else None
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -73,6 +108,7 @@ class Track:
             "album": self.album,
             "uri": self.uri,
             "duration_ms": self.duration_ms,
+            "image_url": self.image_url,
         }
 
     def __str__(self) -> str:
@@ -92,6 +128,8 @@ class Playlist:
     public: bool = True
     tracks: list[Track] = field(default_factory=list)
     snapshot_id: str = ""
+    image_url: str = ""
+    track_count: int = 0
 
     @classmethod
     def from_spotify(cls, data: dict[str, Any], tracks: list[Track] | None = None) -> "Playlist":
@@ -99,6 +137,14 @@ class Playlist:
         owner_data = data.get("owner")
         if isinstance(owner_data, dict):
             owner = owner_data.get("display_name") or owner_data.get("id") or ""
+        raw_tracks = data.get("tracks")
+        track_count = 0
+        if isinstance(raw_tracks, dict):
+            try:
+                track_count = max(0, int(raw_tracks.get("total") or 0))
+            except (TypeError, ValueError):
+                track_count = 0
+        loaded_tracks = tracks if tracks is not None else []
         return cls(
             id=data.get("id") or "",
             name=data.get("name") or "",
@@ -106,8 +152,10 @@ class Playlist:
             description=data.get("description") or "",
             owner=owner,
             public=bool(data.get("public", True)),
-            tracks=tracks if tracks is not None else [],
+            tracks=loaded_tracks,
             snapshot_id=data.get("snapshot_id") or "",
+            image_url=_image_url(data.get("images")),
+            track_count=track_count or len(loaded_tracks),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -120,6 +168,8 @@ class Playlist:
             "owner": self.owner,
             "public": self.public,
             "snapshot_id": self.snapshot_id,
+            "image_url": self.image_url,
+            "track_count": self.track_count,
             "tracks": [track.to_dict() for track in self.tracks],
         }
 

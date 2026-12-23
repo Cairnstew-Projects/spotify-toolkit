@@ -187,6 +187,7 @@ in
         default = import ./spotify-client.nix {
           inherit lib pkgs;
           spotify-playlist-manager = cfg.package;
+          envFile = cfg.envFile;
         };
         defaultText = "spotify-client wrapper around cfg.package";
         description = "Custom client package to install on PATH.";

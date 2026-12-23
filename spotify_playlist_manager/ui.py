@@ -1,0 +1,432 @@
+"""JSON command surface for desktop clients (Caelestia dashboard tab).
+
+The desktop UI is deliberately thin: it renders what these commands return and
+forwards clicks back as commands.  All Spotify API access, rating storage and
+Soloist/Web-API playback selection stays in the tested library modules.
+
+Every command writes one JSON document to stdout::
+
+    spotify-playlist-manager ui playlists
+    spotify-playlist-manager ui playlist <ref>
+    spotify-playlist-manager ui search "instant crush" --limit 20
+    spotify-playlist-manager ui play <track-uri> [--playlist <ref> --position N]
+    spotify-playlist-manager ui play-playlist <ref>
+    spotify-playlist-manager ui rate 8 --track-json '{"id": ...}'
+    spotify-playlist-manager ui rate-current 9
+    spotify-playlist-manager ui ratings --limit 100
+    spotify-playlist-manager ui remove-rating <track-id>
+    spotify-playlist-manager ui sync <playlist-ref> [--dry-run]
+    spotify-playlist-manager ui now
+
+Ratings are averaged per song by :class:`~spotify_playlist_manager.ratings.RatingStore`;
+each track payload carries ``rating`` (number or null), ``rating_count`` and
+``rating_text`` so clients can render chips without duplicating formatting.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Mapping
+
+from .client import PlaylistManager
+from .models import NowPlaying, Playlist, Track
+from .ratings import Rating, RatingStore, apply_ratings, format_rating
+from .soloist import SoloistDevice
+from .mpris import SoloistBackend, choose_backend
+from .utils import playlist_id_from_ref, track_uri_from_ref
+
+
+def _track_from_payload(data: Mapping[str, Any]) -> Track:
+    """Build a :class:`Track` from a UI track payload (``to_dict`` shape)."""
+    raw_artists = data.get("artists") or []
+    if isinstance(raw_artists, str):
+        artists = [raw_artists] if raw_artists else []
+    elif isinstance(raw_artists, list):
+        artists = [str(artist) for artist in raw_artists if artist]
+    else:
+        artists = []
+    try:
+        duration_ms = max(0, int(data.get("duration_ms") or 0))
+    except (TypeError, ValueError):
+        duration_ms = 0
+    raw_image = data.get("image_url")
+    return Track(
+        id=str(data.get("id") or data.get("track_id") or ""),
+        name=str(data.get("name") or ""),
+        artists=artists,
+        album=str(data.get("album") or ""),
+        uri=str(data.get("uri") or ""),
+        duration_ms=duration_ms,
+        image_url=raw_image if isinstance(raw_image, str) else "",
+    )
+
+
+class UIService:
+    """Lazy facade behind the ``ui`` CLI commands.
+
+    Dependencies are injectable so tests (and other frontends) can run every
+    command without network, Soloist or a real ratings database.
+    """
+
+    def __init__(
+        self,
+        *,
+        flow: str = "user",
+        db: str | None = None,
+        backend: str = "auto",
+        data_dir: str | None = None,
+        manager: PlaylistManager | None = None,
+        store: RatingStore | None = None,
+        soloist_device: SoloistDevice | None = None,
+    ) -> None:
+        self._flow = flow
+        self._db = db
+        self._backend = backend
+        self._data_dir = data_dir
+        self._manager = manager
+        self._store = store
+        self._soloist_device = soloist_device
+
+    # -- lazy dependencies ------------------------------------------------
+    @property
+    def manager(self) -> PlaylistManager:
+        if self._manager is None:
+            self._manager = PlaylistManager.from_env(flow=self._flow)
+        return self._manager
+
+    @property
+    def store(self) -> RatingStore:
+        if self._store is None:
+            self._store = RatingStore(path=self._db)
+        return self._store
+
+    @property
+    def soloist_device(self) -> SoloistDevice:
+        if self._soloist_device is None:
+            self._soloist_device = SoloistDevice(data_dir=self._data_dir)
+        return self._soloist_device
+
+    def playback_backend(self) -> Any:
+        """Resolve the playback backend using the ``auto/soloist/web`` rule."""
+        return choose_backend(
+            self._backend,
+            soloist_device=self.soloist_device,
+            manager_factory=lambda: self.manager,
+        )
+
+    # -- payload helpers --------------------------------------------------
+    def _track_payload(self, track: Track) -> dict[str, Any]:
+        payload = track.to_dict()
+        entry = self.store.get(track.id) if track.id else None
+        payload["rating"] = entry.rating if entry is not None else None
+        payload["rating_count"] = entry.count if entry is not None else 0
+        payload["rating_text"] = (
+            format_rating(entry.rating) if entry is not None else ""
+        )
+        return payload
+
+    def _playlist_payload(self, playlist: Playlist) -> dict[str, Any]:
+        payload = playlist.to_dict()
+        payload["tracks"] = []
+        if not payload.get("track_count"):
+            payload["track_count"] = playlist.track_count or len(playlist.tracks)
+        return payload
+
+    @staticmethod
+    def _rating_payload(entry: Rating) -> dict[str, Any]:
+        payload = entry.to_dict()
+        payload["track_id"] = entry.track_id
+        payload["count"] = entry.count
+        payload["rating_text"] = format_rating(entry.rating)
+        return payload
+
+    # -- reading ----------------------------------------------------------
+    def playlists(self) -> dict[str, Any]:
+        playlists = self.manager.playlists()
+        return {"playlists": [self._playlist_payload(item) for item in playlists]}
+
+    def playlist(self, ref: str) -> dict[str, Any]:
+        playlist = self.manager.playlist(ref, fetch_tracks=True)
+        summary = self._playlist_payload(playlist)
+        summary["track_count"] = len(playlist.tracks) or summary["track_count"]
+        tracks = [self._track_payload(track) for track in playlist.tracks]
+        return {"playlist": summary, "tracks": tracks}
+
+    def search(self, query: str, limit: int = 20) -> dict[str, Any]:
+        text = query.strip()
+        tracks: list[Track] = []
+        if text:
+            tracks = self.manager.search(text, limit=max(1, int(limit)))
+        return {
+            "query": text,
+            "tracks": [self._track_payload(track) for track in tracks],
+        }
+
+    def now(self) -> dict[str, Any]:
+        now = self.current_playback()
+        if now is None:
+            return {"playing": False, "now": None}
+        payload = now.to_dict()
+        payload["track"] = self._track_payload(now.track)
+        return {"playing": True, "now": payload}
+
+    def current_playback(self) -> NowPlaying | None:
+        return self.playback_backend().now_playing()
+
+    def ratings(self, limit: int = 100) -> dict[str, Any]:
+        entries = self.store.all_ratings(limit=max(0, int(limit)))
+        return {
+            "ratings": [self._rating_payload(entry) for entry in entries],
+            "total": len(self.store),
+        }
+
+    # -- playback ---------------------------------------------------------
+    def play_track(
+        self,
+        track_ref: str,
+        *,
+        playlist_ref: str | None = None,
+        position: int | None = None,
+    ) -> dict[str, Any]:
+        uri = track_uri_from_ref(track_ref)
+        backend = self.playback_backend()
+        if isinstance(backend, SoloistBackend):
+            # Soloist's ctl `play` accepts a single URI; playlist context is
+            # only available through the Web API device controls.
+            backend.play(uri)
+            used = "soloist"
+        else:
+            if playlist_ref:
+                self.manager.play_playlist_track(
+                    playlist_ref, uri, position=position
+                )
+            else:
+                self.manager.play_track(uri)
+            used = "web"
+        return {"uri": uri, "backend": used}
+
+    def play_playlist(self, ref: str) -> dict[str, Any]:
+        playlist_id = playlist_id_from_ref(ref)
+        uri = f"spotify:playlist:{playlist_id}"
+        backend = self.playback_backend()
+        used = "soloist" if isinstance(backend, SoloistBackend) else "web"
+        backend.play(uri)
+        return {"playlist_id": playlist_id, "uri": uri, "backend": used}
+
+    # -- rating -----------------------------------------------------------
+    def rate(
+        self,
+        score: int,
+        *,
+        track: Track | Mapping[str, Any] | None = None,
+        current: bool = False,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if current:
+            if track is not None:
+                raise ValueError("rate-current cannot be combined with a track")
+            now = self.current_playback()
+            if now is None or not now.track.id:
+                raise ValueError("nothing is currently playing")
+            target = now.track
+            merged_metadata: dict[str, Any] = dict(metadata or {})
+            merged_metadata.setdefault("current_playing_track_id", now.track.id)
+            merged_metadata.setdefault("playback", now.to_dict())
+            if now.context.uri:
+                merged_metadata.setdefault(
+                    "playlist" if now.context.is_playlist else "context",
+                    {"id": now.context.id, "uri": now.context.uri},
+                )
+        else:
+            if track is None:
+                raise ValueError("a track is required")
+            target = (
+                _track_from_payload(track)
+                if isinstance(track, Mapping)
+                else track
+            )
+            merged_metadata = dict(metadata or {})
+
+        entry = self.store.set_rating(
+            target,
+            score,
+            metadata=merged_metadata,
+            source="ui",
+        )
+        return {
+            "track_id": entry.track_id,
+            "score": int(score),
+            "rating": entry.rating,
+            "rating_text": format_rating(entry.rating),
+            "count": entry.count,
+            "track": self._track_payload(target),
+        }
+
+    def remove_rating(self, track_id: str) -> dict[str, Any]:
+        clean = track_id.strip()
+        if not clean:
+            raise ValueError("track id is empty")
+        return {"track_id": clean, "removed": self.store.remove(clean)}
+
+    def sync(self, ref: str, *, dry_run: bool = False) -> dict[str, Any]:
+        result = apply_ratings(self.manager, self.store, ref, dry_run=dry_run)
+        return {
+            "playlist_id": result.playlist_id,
+            "changed": result.changed,
+            "rated_count": result.rated_count,
+            "unrated_count": result.unrated_count,
+            "dry_run": dry_run,
+        }
+
+
+# ── CLI wiring ──────────────────────────────────────────────────────────
+
+
+def add_parser(subparsers: Any) -> Any:
+    """Register the ``ui`` subcommand tree on the main CLI parser."""
+    parser = subparsers.add_parser(
+        "ui",
+        help="JSON command surface for desktop UIs (playlists/search/play/rating)",
+    )
+    parser.add_argument(
+        "--db", default=None, help="path to the JSON ratings database"
+    )
+    parser.add_argument(
+        "--data-dir", default=None, help="Soloist data directory"
+    )
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "soloist", "web"),
+        default="auto",
+        help="playback backend (default: soloist when reachable, else web)",
+    )
+    parser.set_defaults(func=cmd_ui, needs_manager=False)
+
+    ui = parser.add_subparsers(dest="ui_action", required=True)
+
+    p = ui.add_parser("playlists", help="list your playlists")
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("playlist", help="show one playlist and its tracks")
+    p.add_argument("playlist", help="playlist URL, URI, or id")
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("search", help="search Spotify for tracks")
+    p.add_argument("query")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("play", help="play a track (optionally in playlist context)")
+    p.add_argument("track", help="track URL, URI, or id")
+    p.add_argument("--playlist", default=None, help="playlist context reference")
+    p.add_argument("--position", type=int, default=None)
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("play-playlist", help="play a playlist")
+    p.add_argument("playlist", help="playlist URL, URI, or id")
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("rate", help="rate a track 1-10")
+    p.add_argument("score", type=int)
+    p.add_argument(
+        "--track-json",
+        default=None,
+        help="track JSON object (as emitted by playlists/search)",
+    )
+    p.add_argument("--track-id", default=None)
+    p.add_argument("--name", default="")
+    p.add_argument("--artist", action="append", default=None)
+    p.add_argument("--album", default="")
+    p.add_argument("--uri", default="")
+    p.add_argument("--duration-ms", type=int, default=0)
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("rate-current", help="rate the currently playing track 1-10")
+    p.add_argument("score", type=int)
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("ratings", help="list stored song ratings")
+    p.add_argument("--limit", type=int, default=100)
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("remove-rating", help="delete a song's stored rating")
+    p.add_argument("track_id")
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("sync", help="sort a playlist best-rated to worst")
+    p.add_argument("playlist", help="playlist URL, URI, or id")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser("now", help="show current playback snapshot")
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    return parser
+
+
+def _track_from_args(args: Any) -> Track:
+    raw_json = getattr(args, "track_json", None)
+    if raw_json:
+        try:
+            payload = json.loads(raw_json)
+        except ValueError as exc:
+            raise ValueError("--track-json is not valid JSON") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("--track-json must be a JSON object")
+        return _track_from_payload(payload)
+    track_id = getattr(args, "track_id", None)
+    if not track_id:
+        raise ValueError("rate requires --track-json or --track-id")
+    return _track_from_payload(
+        {
+            "id": track_id,
+            "name": getattr(args, "name", ""),
+            "artists": getattr(args, "artist", None) or [],
+            "album": getattr(args, "album", ""),
+            "uri": getattr(args, "uri", ""),
+            "duration_ms": getattr(args, "duration_ms", 0),
+        }
+    )
+
+
+def cmd_ui(mgr: PlaylistManager | None, args: Any) -> None:
+    """CLI handler for every ``ui`` subcommand (prints one JSON document)."""
+    service = UIService(
+        flow=getattr(args, "flow", "user"),
+        db=getattr(args, "db", None),
+        backend=getattr(args, "backend", "auto"),
+        data_dir=getattr(args, "data_dir", None),
+    )
+    action = args.ui_action
+    if action == "playlists":
+        payload = service.playlists()
+    elif action == "playlist":
+        payload = service.playlist(args.playlist)
+    elif action == "search":
+        payload = service.search(args.query, limit=args.limit)
+    elif action == "play":
+        payload = service.play_track(
+            args.track,
+            playlist_ref=args.playlist,
+            position=args.position,
+        )
+    elif action == "play-playlist":
+        payload = service.play_playlist(args.playlist)
+    elif action == "rate":
+        payload = service.rate(args.score, track=_track_from_args(args))
+    elif action == "rate-current":
+        payload = service.rate(args.score, current=True)
+    elif action == "ratings":
+        payload = service.ratings(limit=args.limit)
+    elif action == "remove-rating":
+        payload = service.remove_rating(args.track_id)
+    elif action == "sync":
+        payload = service.sync(args.playlist, dry_run=args.dry_run)
+    elif action == "now":
+        payload = service.now()
+    else:  # pragma: no cover - argparse restricts actions
+        raise ValueError(f"unknown ui action: {action}")
+    print(json.dumps(payload, ensure_ascii=False))
+
+
+__all__ = ["UIService", "add_parser", "cmd_ui"]

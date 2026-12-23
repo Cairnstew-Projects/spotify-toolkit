@@ -3,14 +3,29 @@
 # The Soloist binary itself is intentionally NOT vendored or fetched here:
 # Spotify asks users to download official builds themselves and not
 # redistribute them. Put `soloist` on PATH or set SOLOIST_BINARY.
-{ lib, pkgs, spotify-playlist-manager }:
+{ lib, pkgs, spotify-playlist-manager, envFile ? null, cachePath ? null }:
 
+let
+  envPreamble = lib.concatStringsSep "\n" (
+    lib.optional (cachePath != null)
+      "export SPOTIFY_CACHE_PATH=${lib.escapeShellArg cachePath}"
+    ++ lib.optional (envFile != null) ''
+      if [ -r ${lib.escapeShellArg envFile} ]; then
+        set -a
+        . ${lib.escapeShellArg envFile}
+        set +a
+      fi
+    ''
+  );
+in
 pkgs.writeShellApplication {
   name = "spotify";
 
   runtimeInputs = [ spotify-playlist-manager pkgs.xdg-utils ];
 
   text = ''
+    ${envPreamble}
+
     usage() {
       cat <<'EOF'
     Custom Spotify client: Soloist playback + playlist manager CLI + web UI.
@@ -18,6 +33,7 @@ pkgs.writeShellApplication {
       spotify [web] [web-options]   start the NiceGUI rating web app
       spotify open [url]            open the running web UI in a browser
       spotify mpris [options]       expose playback over MPRIS (Caelestia)
+      spotify ui <command>          JSON surface for desktop UIs (playlists/search/rating)
       spotify cli <args...>         run spotify-playlist-manager CLI commands
       spotify soloist <args...>     run the Soloist daemon/ctl (SOLOIST_BINARY)
       spotify help                  show this message

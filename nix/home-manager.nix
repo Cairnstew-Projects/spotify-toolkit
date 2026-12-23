@@ -209,6 +209,8 @@ in
         type = types.package;
         default = pkgs.callPackage ./spotify-client.nix {
           spotify-playlist-manager = cfg.package;
+          envFile = cfg.envFile;
+          cachePath = cfg.cachePath;
         };
         defaultText = lib.literalExpression "spotify-client wrapper around cfg.package";
         description = "Custom `spotify` client wrapper package.";

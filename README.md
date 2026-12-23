@@ -285,6 +285,31 @@ spotify-playlist-manager ratings sync <playlist>            # reorder on Spotify
 spotify-playlist-manager ratings sync <playlist> --dry-run  # preview order
 ```
 
+### Desktop UI JSON surface (Caelestia dashboard tab)
+
+`spotify-playlist-manager ui` is a small JSON command surface intended for
+desktop shells that want to drive the manager without a web server. Each
+command prints one JSON document to stdout; tracks include their current
+rating (`rating`, `rating_count`, `rating_text`) and artwork URL:
+
+```bash
+spotify-playlist-manager ui playlists
+spotify-playlist-manager ui playlist <playlist>
+spotify-playlist-manager ui search "instant crush" --limit 20
+spotify-playlist-manager ui play <track-uri> [--playlist <playlist> --position N]
+spotify-playlist-manager ui play-playlist <playlist>
+spotify-playlist-manager ui rate 8 --track-json '{"id":"...","name":"..."}'
+spotify-playlist-manager ui rate-current 9
+spotify-playlist-manager ui ratings --limit 100
+spotify-playlist-manager ui remove-rating <track-id>
+spotify-playlist-manager ui sync <playlist> [--dry-run]
+spotify-playlist-manager ui now
+```
+
+Playback commands prefer a reachable Soloist daemon (`--backend auto`) and
+fall back to the Spotify Web API; rating commands write the same JSON database
+as the web app and CLI.
+
 ### Spotify Soloist (optional headless client)
 
 Spotify Soloist is an official headless Spotify Connect player. Its binary is

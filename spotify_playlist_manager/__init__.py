@@ -60,6 +60,7 @@ from .theme import (
     resolve_palette,
     theme_css,
 )
+from .ui import UIService
 from .mpris import (
     MprisBridge,
     MprisController,
@@ -104,6 +105,7 @@ __all__ = [
     "WebApiBackend",
     "choose_backend",
     "run_mpris",
+    "UIService",
     "SoloistDevice",
     "SoloistError",
     "find_soloist",

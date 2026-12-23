@@ -1,0 +1,342 @@
+"""Unit tests for the JSON desktop-UI command surface."""
+
+from __future__ import annotations
+
+import json
+
+from spotify_playlist_manager import cli
+from spotify_playlist_manager.models import NowPlaying, PlaybackContext, Playlist, Track
+from spotify_playlist_manager.ratings import RatingStore
+from spotify_playlist_manager.soloist import SoloistDevice, now_playing_from_soloist
+from spotify_playlist_manager.ui import UIService, _track_from_payload
+
+
+class FakeManager:
+    """Minimal stand-in for PlaylistManager endpoints used by UIService."""
+
+    def __init__(self) -> None:
+        self.playlists_result = [
+            Playlist(
+                id="p1",
+                name="Favourites",
+                owner="seanc",
+                image_url="https://img/p1",
+                track_count=2,
+            )
+        ]
+        self.playlist_result = Playlist(
+            id="p1",
+            name="Favourites",
+            owner="seanc",
+            tracks=[
+                Track(id="t1", name="One", artists=["A"], uri="spotify:track:t1"),
+                Track(id="t2", name="Two", artists=["B"], uri="spotify:track:t2"),
+            ],
+        )
+        self.search_result = [
+            Track(id="t1", name="One", artists=["A"], uri="spotify:track:t1")
+        ]
+        self.calls: list[tuple] = []
+
+    def playlists(self):
+        return self.playlists_result
+
+    def playlist(self, ref, fetch_tracks=False):
+        self.calls.append(("playlist", ref, fetch_tracks))
+        return self.playlist_result
+
+    def search(self, query, limit=10):
+        self.calls.append(("search", query, limit))
+        return self.search_result
+
+    def play_track(self, track_ref, device_id=None):
+        self.calls.append(("play_track", track_ref, device_id))
+
+    def play_playlist_track(self, playlist_ref, track_ref, *, position=None, device_id=None):
+        self.calls.append(("play_playlist_track", playlist_ref, track_ref, position))
+
+    def replace_tracks(self, ref, tracks):
+        self.calls.append(("replace_tracks", ref, list(tracks)))
+
+    def tracks(self, ref):
+        return self.playlist_result.tracks
+
+    def now_playing(self):
+        return NOW_PLAYING
+
+
+NOW_PLAYING = NowPlaying(
+    track=Track(id="t1", name="One", artists=["A"], album="Album", uri="spotify:track:t1"),
+    is_playing=True,
+    progress_ms=12000,
+    device_name="Spm-Soloist",
+    volume_percent=80,
+    context=PlaybackContext(type="playlist", uri="spotify:playlist:p1"),
+)
+
+
+class UnreachableSoloist:
+    def playback_state(self):
+        return None
+
+    def play(self, uri):
+        raise AssertionError("must not use soloist")
+
+
+class ReachableSoloist(SoloistDevice):
+    def __init__(self) -> None:
+        super().__init__()
+        self.played: list[str | None] = []
+
+    def ctl(self, *args, check=False, timeout=30.0):
+        raise AssertionError("not used directly")
+
+    def playback_state(self):
+        return {"status": "playing"}
+
+    def play(self, uri=None, *, check=True):
+        self.played.append(uri)
+
+
+def _service(tmp_path, manager=None, **kwargs):
+    store = kwargs.pop("store", None) or RatingStore(path=tmp_path / "ratings.json")
+    return UIService(
+        manager=manager or FakeManager(),
+        store=store,
+        **kwargs,
+    )
+
+
+def test_playlists_payload_has_summary_and_no_tracks(tmp_path):
+    service = _service(tmp_path)
+    payload = service.playlists()
+    assert payload == {
+        "playlists": [
+            {
+                "id": "p1",
+                "name": "Favourites",
+                "uri": "",
+                "description": "",
+                "owner": "seanc",
+                "public": True,
+                "snapshot_id": "",
+                "image_url": "https://img/p1",
+                "track_count": 2,
+                "tracks": [],
+            }
+        ]
+    }
+
+
+def test_playlist_detail_enriches_tracks_with_ratings(tmp_path):
+    service = _service(tmp_path)
+    service.store.set_rating(
+        Track(id="t1", name="One", artists=["A"], uri="spotify:track:t1"), 8
+    )
+    payload = service.playlist("p1")
+    assert payload["playlist"]["id"] == "p1"
+    assert payload["playlist"]["track_count"] == 2
+    assert [track["id"] for track in payload["tracks"]] == ["t1", "t2"]
+    first, second = payload["tracks"]
+    assert first["rating"] == 8.0
+    assert first["rating_text"] == "8"
+    assert first["rating_count"] == 1
+    assert second["rating"] is None
+    assert second["rating_count"] == 0
+    assert second["rating_text"] == ""
+
+
+def test_search_and_rate_by_track_payload(tmp_path):
+    service = _service(tmp_path)
+    results = service.search("  one  ", limit=5)
+    assert results["query"] == "one"
+    assert results["tracks"][0]["id"] == "t1"
+
+    track_payload = results["tracks"][0]
+    first = service.rate(9, track=track_payload)
+    assert first["rating"] == 9.0
+    assert first["count"] == 1
+    second = service.rate(7, track=track_payload)
+    assert second["rating"] == 8.0
+    assert second["count"] == 2
+
+    ratings = service.ratings()
+    assert ratings["total"] == 1
+    entry = ratings["ratings"][0]
+    assert entry["track_id"] == "t1"
+    assert entry["rating"] == 8.0
+    assert entry["count"] == 2
+    assert entry["rating_text"] == "8"
+
+
+def test_search_blank_query_does_not_hit_api(tmp_path):
+    manager = FakeManager()
+    service = _service(tmp_path, manager=manager)
+    assert service.search("   ") == {"query": "", "tracks": []}
+    assert not [call for call in manager.calls if call[0] == "search"]
+
+
+def test_rate_current_uses_playing_context_metadata(tmp_path):
+    manager = FakeManager()
+    service = _service(tmp_path, manager=manager)
+    result = service.rate(10, current=True)
+    assert result["track_id"] == "t1"
+    assert result["rating"] == 10.0
+    entry = service.store.get("t1")
+    assert entry is not None
+    metadata = entry.history[-1].metadata
+    assert metadata["source"] == "ui"
+    assert metadata["current_playing_track_id"] == "t1"
+    assert metadata["playlist"]["id"] == "p1"
+    assert metadata["playback"]["is_playing"] is True
+
+
+def test_rate_current_without_playback_errors(tmp_path):
+    class IdleManager(FakeManager):
+        def now_playing(self):
+            return None
+
+    service = _service(tmp_path, manager=IdleManager())
+    try:
+        service.rate(5, current=True)
+    except ValueError as exc:
+        assert "nothing is currently playing" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected ValueError")
+
+
+def test_remove_rating(tmp_path):
+    service = _service(tmp_path)
+    track = Track(id="t1", name="One")
+    service.store.set_rating(track, 6)
+    assert service.remove_rating("t1") == {"track_id": "t1", "removed": True}
+    assert service.remove_rating("t1") == {"track_id": "t1", "removed": False}
+
+
+def test_play_track_uses_soloist_when_reachable(tmp_path):
+    soloist = ReachableSoloist()
+    service = _service(tmp_path, soloist_device=soloist)
+    result = service.play_track("spotify:track:t1")
+    assert result == {"uri": "spotify:track:t1", "backend": "soloist"}
+    assert soloist.played == ["spotify:track:t1"]
+
+
+def test_play_track_falls_back_to_web_api(tmp_path):
+    manager = FakeManager()
+    service = _service(
+        tmp_path,
+        manager=manager,
+        soloist_device=UnreachableSoloist(),  # type: ignore[arg-type]
+    )
+    result = service.play_track(
+        "spotify:track:t000000000000000000000",
+        playlist_ref="p000000000000000000000",
+        position=2,
+    )
+    assert result["backend"] == "web"
+    assert (
+        "play_playlist_track",
+        "p000000000000000000000",
+        "spotify:track:t000000000000000000000",
+        2,
+    ) in manager.calls
+
+
+def test_play_playlist_context_uri(tmp_path):
+    soloist = ReachableSoloist()
+    service = _service(tmp_path, soloist_device=soloist)
+    result = service.play_playlist("p000000000000000000000")
+    assert result == {
+        "playlist_id": "p000000000000000000000",
+        "uri": "spotify:playlist:p000000000000000000000",
+        "backend": "soloist",
+    }
+    assert soloist.played == ["spotify:playlist:p000000000000000000000"]
+
+
+def test_sync_rewrites_playlist_by_rating(tmp_path):
+    manager = FakeManager()
+    service = _service(tmp_path, manager=manager)
+    service.store.set_rating(manager.playlist_result.tracks[1], 9)
+    result = service.sync("p1")
+    assert result["changed"] is True
+    assert result["rated_count"] == 1
+    assert result["unrated_count"] == 1
+    assert ("replace_tracks", "p1", ["spotify:track:t2", "spotify:track:t1"]) in manager.calls
+
+
+def test_now_includes_track_rating(tmp_path):
+    manager = FakeManager()
+    service = _service(tmp_path, manager=manager)
+    service.store.set_rating(NOW_PLAYING.track, 7)
+    payload = service.now()
+    assert payload["playing"] is True
+    assert payload["now"]["track"]["id"] == "t1"
+    assert payload["now"]["track"]["rating"] == 7.0
+
+
+def test_track_from_payload_accepts_ui_shape():
+    track = _track_from_payload(
+        {
+            "id": "abc",
+            "name": "Song",
+            "artists": ["A", "B"],
+            "album": "LP",
+            "uri": "spotify:track:abc",
+            "duration_ms": 1234,
+            "image_url": "https://img/abc",
+            "rating": 8,
+            "rating_count": 1,
+        }
+    )
+    assert track == Track(
+        id="abc",
+        name="Song",
+        artists=["A", "B"],
+        album="LP",
+        uri="spotify:track:abc",
+        duration_ms=1234,
+        image_url="https://img/abc",
+    )
+
+
+def test_cli_ui_rate_and_ratings_json(tmp_path, capsys):
+    db = tmp_path / "ratings.json"
+    track = {
+        "id": "t1",
+        "name": "One",
+        "artists": ["A"],
+        "album": "Album",
+        "uri": "spotify:track:t1",
+        "duration_ms": 1000,
+    }
+    code = cli.main(
+        [
+            "--no-log-file",
+            "ui",
+            "--db",
+            str(db),
+            "rate",
+            "8",
+            "--track-json",
+            json.dumps(track),
+        ]
+    )
+    assert code == 0
+    rated = json.loads(capsys.readouterr().out)
+    assert rated["rating"] == 8.0
+    assert rated["track"]["id"] == "t1"
+
+    code = cli.main(["--no-log-file", "ui", "--db", str(db), "ratings"])
+    assert code == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["total"] == 1
+    assert listed["ratings"][0]["track_id"] == "t1"
+
+
+def test_cli_ui_rate_requires_track(capsys):
+    code = cli.main(["--no-log-file", "ui", "rate", "8"])
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "error:" in captured.err
+    assert "--track-json" in captured.err

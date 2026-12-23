@@ -109,6 +109,7 @@ class TestSerialization:
             "album": "",
             "uri": "spotify:track:abc123",
             "duration_ms": 0,
+            "image_url": "",
         }
 
     def test_playlist_to_dict_nests_tracks(self) -> None:

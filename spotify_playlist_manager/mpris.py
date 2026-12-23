@@ -87,6 +87,8 @@ def build_metadata(now: NowPlaying | None) -> dict[str, tuple[str, Any]]:
         metadata["xesam:album"] = ("s", track.album)
     if track.duration_ms > 0:
         metadata["mpris:length"] = ("x", int(track.duration_ms) * 1000)
+    if track.image_url:
+        metadata["mpris:artUrl"] = ("s", track.image_url)
     if track.id:
         metadata["xesam:url"] = ("s", f"https://open.spotify.com/track/{track.id}")
     return metadata
