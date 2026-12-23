@@ -513,13 +513,13 @@ def test_smart_shuffle_requires_playing_playlist(tmp_path):
         service.shuffle("smart")
 
 
-def test_play_playlist_drops_smart_plan_from_other_playlist(tmp_path):
+def test_play_playlist_drops_smart_plan(tmp_path):
     soloist = ShuffleSoloist(shuffle=True)
     service = _service(tmp_path, soloist_device=soloist)
     service.shuffle_store.write(
         ShufflePlan(
             mode=MODE_SMART,
-            playlist_id="p_other",
+            playlist_id="p1",
             order=[
                 {
                     "id": "tx",

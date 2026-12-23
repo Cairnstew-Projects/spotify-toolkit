@@ -458,6 +458,11 @@ class UIService:
         if plan.mode in SMART_MODES and plan.playlist_id != playlist_id:
             self.shuffle_store.write(ShufflePlan(mode=MODE_OFF))
 
+    def _clear_smart_plan(self) -> None:
+        plan = self.shuffle_store.read()
+        if plan.mode in SMART_MODES:
+            self.shuffle_store.write(ShufflePlan(mode=MODE_OFF))
+
     def ratings(self, limit: int = 100) -> dict[str, Any]:
         entries = self.store.all_ratings(limit=max(0, int(limit)))
         log_event(
@@ -595,7 +600,9 @@ class UIService:
     def play_playlist(self, ref: str) -> dict[str, Any]:
         playlist_id = playlist_id_from_ref(ref)
         uri = f"spotify:playlist:{playlist_id}"
-        self._drop_smart_plan_for(playlist_id)
+        # Starting a playlist fresh clears any active smart plan; the Soloist
+        # shuffle flag stays as-is and is reported as regular shuffle.
+        self._clear_smart_plan()
         backend = self.playback_backend()
         if isinstance(backend, SoloistBackend):
             backend.play(uri)
