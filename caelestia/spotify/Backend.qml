@@ -84,6 +84,22 @@ Item {
             root.ratingIndex = idx;
     }
 
+    // Quickshell exposes MPRIS object-path metadata (mpris:trackid) as a
+    // QVariant wrapper whose String() form is
+    //   QVariant(QDBusObjectPath, QDBusObjectPath("/com/spotify/track/t<id>"))
+    // so match the Spotify id characters instead of anchoring at end-of-string.
+    // Fall back to xesam:url (a plain string) for other players/bridges.
+    function trackIdFromMetadata(metadata) {
+        const meta = metadata || {};
+        const raw = String(meta["mpris:trackid"] ?? "");
+        const fromTrackId = raw.match(/\/com\/spotify\/track\/t([A-Za-z0-9]+)/);
+        if (fromTrackId)
+            return fromTrackId[1];
+        const url = String(meta["xesam:url"] ?? "");
+        const fromUrl = url.match(/\/track\/([A-Za-z0-9]+)/);
+        return fromUrl ? fromUrl[1] : "";
+    }
+
     function ratingFor(trackId) {
         if (!trackId)
             return null;

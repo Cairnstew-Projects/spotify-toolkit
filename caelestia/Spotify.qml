@@ -24,11 +24,11 @@ Item {
 
     readonly property string currentTrackId: {
         const player = Players.active;
-        if (!player)
+        if (!player || !backend)
             return "";
-        const raw = String(player.metadata?.["mpris:trackid"] ?? "");
-        const match = raw.match(/\/com\/spotify\/track\/t([^/]+)$/);
-        return match ? match[1] : "";
+        // Read metadata in the binding so it re-evaluates on track changes.
+        const metadata = player.metadata || {};
+        return backend.trackIdFromMetadata(metadata);
     }
 
     function refreshCurrentView() {

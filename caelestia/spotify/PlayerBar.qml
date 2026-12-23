@@ -24,11 +24,11 @@ StyledRect {
     readonly property string artUrl: root.hasActive ? Players.getArtUrl(root.active) : ""
 
     readonly property string activeTrackId: {
-        if (!root.hasActive)
+        if (!root.hasActive || !root.backend)
             return "";
-        const raw = String(root.active.metadata?.["mpris:trackid"] ?? "");
-        const match = raw.match(/\/com\/spotify\/track\/t([^/]+)$/);
-        return match ? match[1] : "";
+        // Read metadata in the binding so it re-evaluates on track changes.
+        const metadata = root.active.metadata || {};
+        return root.backend.trackIdFromMetadata(metadata);
     }
 
     readonly property bool targetIsSelected: !!(root.selectedTarget && root.selectedTarget.id)
