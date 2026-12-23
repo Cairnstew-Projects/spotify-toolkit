@@ -50,15 +50,37 @@ def find_soloist() -> str:
     """Return the ``soloist`` executable path, raising a clear error if absent."""
     override = os.environ.get(ENV_SOLOIST_BINARY, "").strip()
     if override:
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.binary_resolved",
+            level="DEBUG",
+            path=override,
+            source="env",
+            env=ENV_SOLOIST_BINARY,
+        )
         return override
     path = shutil.which("soloist")
     if not path:
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.binary_missing",
+            level="DEBUG",
+            env=ENV_SOLOIST_BINARY,
+            path_env=os.environ.get("PATH", ""),
+        )
         raise SoloistError(
             "soloist is not on PATH. Download the official build from "
             "https://developer.spotify.com/personal/documentation/soloist/"
             "reference/downloads-and-updates and set SOLOIST_BINARY or add "
             "it to PATH."
         )
+    log_event(
+        _SOLOIST_LOG,
+        "soloist.binary_resolved",
+        level="DEBUG",
+        path=path,
+        source="PATH",
+    )
     return path
 
 
@@ -181,43 +203,120 @@ class SoloistDevice:
     def start(self) -> None:
         """Spawn the Soloist daemon (does not wait for readiness)."""
         if self.running:
+            log_event(
+                _SOLOIST_LOG,
+                "soloist.start_skipped",
+                level="DEBUG",
+                device_name=self.name,
+                pid=self._proc.pid if self._proc is not None else None,
+            )
             return
         self.data_path.mkdir(parents=True, exist_ok=True)
         self.cache_path.mkdir(parents=True, exist_ok=True)
         cmd = self.command()
+        safe_cmd = _redact_args(cmd)
         log_event(
             _SOLOIST_LOG,
             "soloist.start",
             device_name=self.name,
-            argv=_redact_args(cmd),
+            argv=safe_cmd,
+            data_path=str(self.data_path),
+            cache_path=str(self.cache_path),
+            log_path=self.log_path,
         )
-        self._log_fh = open(self.log_path, "a", encoding="utf-8")
-        self._proc = subprocess.Popen(
-            cmd,
-            stdout=self._log_fh,
-            stderr=subprocess.STDOUT,
-            text=True,
+        try:
+            self._log_fh = open(self.log_path, "a", encoding="utf-8")
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=self._log_fh,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+        except Exception as exc:
+            if self._log_fh is not None:
+                handle = self._log_fh
+                self._log_fh = None
+                handle.close()
+            self._proc = None
+            log_event(
+                _SOLOIST_LOG,
+                "soloist.start_failed",
+                level="ERROR",
+                device_name=self.name,
+                argv=safe_cmd,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            raise
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.started",
+            level="DEBUG",
+            device_name=self.name,
+            pid=self._proc.pid if self._proc is not None else None,
         )
 
     def wait_until_ready(self, timeout: float = STARTUP_WAIT) -> str | None:
         """Wait for runtime files/WebSocket endpoint; fail on early exit."""
         deadline = time.monotonic() + timeout
+        started = time.monotonic()
         data = self.data_path
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.wait_ready",
+            level="DEBUG",
+            device_name=self.name,
+            data_path=str(data),
+            timeout_seconds=timeout,
+        )
         while time.monotonic() < deadline:
             if self._proc is not None and self._proc.poll() is not None:
                 code = self._proc.returncode
                 if code == EXIT_BUILD_EXPIRED:
+                    log_event(
+                        _SOLOIST_LOG,
+                        "soloist.exited",
+                        level="ERROR",
+                        device_name=self.name,
+                        returncode=code,
+                        reason="build_expired",
+                        log_path=self.log_path,
+                    )
                     raise SoloistError(
                         "Spotify Soloist build expired; download a newer build."
                     )
+                log_event(
+                    _SOLOIST_LOG,
+                    "soloist.exited",
+                    level="ERROR",
+                    device_name=self.name,
+                    returncode=code,
+                    log_path=self.log_path,
+                )
                 raise SoloistError(
                     f"Spotify Soloist exited with code {code}; see {self.log_path}"
                 )
             pid_ok = (data / "soloist.pid").exists()
             endpoint = self.ws_endpoint if self.ws else None
             if pid_ok and (endpoint or not self.ws):
+                log_event(
+                    _SOLOIST_LOG,
+                    "soloist.ready",
+                    device_name=self.name,
+                    ws_endpoint=endpoint,
+                    wait_seconds=round(time.monotonic() - started, 3),
+                )
                 return endpoint
             time.sleep(0.1)
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.ready_timeout",
+            level="ERROR",
+            device_name=self.name,
+            timeout_seconds=timeout,
+            data_path=str(data),
+            log_path=self.log_path,
+        )
         raise SoloistError(
             f"Spotify Soloist did not become ready within {timeout:g}s; "
             f"see {self.log_path}"
@@ -226,12 +325,31 @@ class SoloistDevice:
     def stop(self) -> None:
         """Terminate the daemon and close its log file."""
         if self._proc is not None and self._proc.poll() is None:
+            pid = self._proc.pid
             self._proc.terminate()
+            forced = False
             try:
                 self._proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
-            log_event(_SOLOIST_LOG, "soloist.stop", device_name=self.name)
+                forced = True
+            log_event(
+                _SOLOIST_LOG,
+                "soloist.stop",
+                device_name=self.name,
+                pid=pid,
+                returncode=self._proc.returncode,
+                forced_kill=forced,
+            )
+        elif self._proc is not None:
+            log_event(
+                _SOLOIST_LOG,
+                "soloist.stop_skipped",
+                level="DEBUG",
+                device_name=self.name,
+                pid=self._proc.pid,
+                returncode=self._proc.returncode,
+            )
         self._proc = None
         if self._log_fh is not None:
             handle = self._log_fh
@@ -259,24 +377,72 @@ class SoloistDevice:
             "-D", str(self.data_path),
             *args,
         ]
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        if check and result.returncode != 0:
-            message = (result.stderr or result.stdout).strip()
-            raise SoloistError(
-                f"soloist ctl {' '.join(args)} failed "
-                f"(code {result.returncode}): {message}"
+        safe_args = _redact_args(list(args))
+        read_only = bool(args) and args[0] in ("now", "status")
+        started = time.monotonic()
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
             )
+        except Exception as exc:
+            elapsed_ms = round((time.monotonic() - started) * 1000)
+            log_event(
+                _SOLOIST_LOG,
+                "soloist.ctl_failed",
+                level="ERROR" if check else "DEBUG",
+                ctl_args=safe_args,
+                data_path=str(self.data_path),
+                error_type=type(exc).__name__,
+                error=str(exc),
+                duration_ms=elapsed_ms,
+            )
+            raise
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        if result.returncode != 0:
+            message = (result.stderr or result.stdout or "").strip()
+            log_event(
+                _SOLOIST_LOG,
+                "soloist.ctl_failed" if check else "soloist.ctl_nonzero",
+                level="ERROR" if check else "DEBUG",
+                ctl_args=safe_args,
+                data_path=str(self.data_path),
+                returncode=result.returncode,
+                duration_ms=elapsed_ms,
+                error=message[:500],
+            )
+            if check:
+                raise SoloistError(
+                    f"soloist ctl {' '.join(args)} failed "
+                    f"(code {result.returncode}): {message}"
+                )
+            return result
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.ctl",
+            level="DEBUG" if read_only else "INFO",
+            ctl_args=safe_args,
+            data_path=str(self.data_path),
+            returncode=0,
+            duration_ms=elapsed_ms,
+        )
         return result
 
     def status_text(self) -> str:
         result = self.ctl("status")
-        return (result.stdout or result.stderr or "").strip()
+        text = (result.stdout or result.stderr or "").strip()
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.status",
+            level="DEBUG",
+            device_name=self.name,
+            returncode=result.returncode,
+            logged_in="logged in: yes" in text.lower(),
+        )
+        return text
 
     def is_logged_in(self) -> bool:
         return "logged in: yes" in self.status_text().lower()
@@ -288,9 +454,26 @@ class SoloistDevice:
             return None
         try:
             data = json.loads(result.stdout)
-        except ValueError:
+        except ValueError as exc:
+            log_event(
+                _SOLOIST_LOG,
+                "soloist.state_parse_failed",
+                level="DEBUG",
+                device_name=self.name,
+                error=str(exc),
+                stdout_prefix=(result.stdout or "")[:200],
+            )
             return None
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            log_event(
+                _SOLOIST_LOG,
+                "soloist.state_unexpected",
+                level="DEBUG",
+                device_name=self.name,
+                document_type=type(data).__name__,
+            )
+            return None
+        return data
 
     def now_playing(self) -> NowPlaying | None:
         """Convert Soloist's playback state to a :class:`NowPlaying`."""
@@ -348,23 +531,54 @@ def setup_api_key(
         raise SoloistError("Soloist API key is empty")
     data = Path(data_dir).expanduser() if data_dir else default_data_dir()
     data.mkdir(parents=True, exist_ok=True)
-    command = [
+    argv = [
         binary or find_soloist(),
         "setup-api-key",
         "--data-dir", str(data),
     ]
-    result = subprocess.run(
-        command,
-        input=key,
-        capture_output=True,
-        text=True,
-        check=False,
+    log_event(
+        _SOLOIST_LOG,
+        "soloist.setup_api_key",
+        data_path=str(data),
+        key_length=len(key),
     )
+    try:
+        result = subprocess.run(
+            argv,
+            input=key,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except Exception as exc:
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.setup_api_key_failed",
+            level="ERROR",
+            data_path=str(data),
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
+        raise
     if result.returncode != 0:
         message = (result.stderr or result.stdout).strip()
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.setup_api_key_failed",
+            level="ERROR",
+            data_path=str(data),
+            returncode=result.returncode,
+            error=message[:500],
+        )
         raise SoloistError(
             f"soloist setup-api-key failed (code {result.returncode}): {message}"
         )
+    log_event(
+        _SOLOIST_LOG,
+        "soloist.setup_api_key_done",
+        data_path=str(data),
+        returncode=0,
+    )
 
 
 def soloist_status(

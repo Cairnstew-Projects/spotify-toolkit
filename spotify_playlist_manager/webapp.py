@@ -18,6 +18,7 @@ the JSON database from :mod:`spotify_playlist_manager.ratings`.
 from __future__ import annotations
 
 import argparse
+import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -27,10 +28,13 @@ import spotipy
 
 from .client import PlaylistManager
 from .live import current_playlist
+from .logging_config import log_event
 from .models import NowPlaying, Playlist, Track
 from .rate_limit import RateLimitGuard, retry_after_seconds
 from .ratings import RatingStore, apply_ratings, format_rating
 from .theme import DEFAULT_DARK, resolve_palette, theme_css
+
+_WEBAPP_LOG = logging.getLogger("spotify_playlist_manager.webapp")
 
 # Backwards-compatible default stylesheet (dark palette).  The page now builds
 # its CSS per request from the resolved theme palette (see theme.py) so it can
@@ -133,6 +137,13 @@ def load_snapshot(
     if isinstance(guard, RateLimitGuard):
         remaining = guard.cooldown_remaining
         if remaining > 0:
+            log_event(
+                _WEBAPP_LOG,
+                "webapp.poll_cooldown",
+                level="DEBUG",
+                remaining_seconds=round(remaining, 2),
+                reason=guard.limit_reason,
+            )
             return PlaybackSnapshot(
                 error=cooldown_message(guard.limit_reason, remaining)
             )
@@ -140,7 +151,15 @@ def load_snapshot(
     try:
         now = manager.now_playing()
     except Exception as exc:  # noqa: BLE001 - surfaced in the UI
-        return PlaybackSnapshot(error=describe_error(exc))
+        message = describe_error(exc)
+        log_event(
+            _WEBAPP_LOG,
+            "webapp.playback_error",
+            level="WARNING",
+            error_type=type(exc).__name__,
+            error=message,
+        )
+        return PlaybackSnapshot(error=message)
 
     playlist: Playlist | None = None
     error = ""
@@ -152,11 +171,35 @@ def load_snapshot(
             and cached_playlist.id == context_id
         ):
             playlist = cached_playlist
+            log_event(
+                _WEBAPP_LOG,
+                "webapp.playlist_cache_hit",
+                level="DEBUG",
+                playlist_id=context_id,
+            )
         else:
             try:
                 playlist = current_playlist(manager, now=now, fetch_tracks=True)
             except Exception as exc:  # noqa: BLE001 - surfaced in the UI
                 error = describe_error(exc)
+                log_event(
+                    _WEBAPP_LOG,
+                    "webapp.playlist_error",
+                    level="WARNING",
+                    error_type=type(exc).__name__,
+                    error=error,
+                )
+    log_event(
+        _WEBAPP_LOG,
+        "webapp.snapshot",
+        level="DEBUG",
+        playing=now is not None,
+        is_playing=now.is_playing if now is not None else False,
+        track_id=now.track.id if now is not None else None,
+        device_name=now.device_name if now is not None else None,
+        playlist_id=playlist.id if playlist is not None else None,
+        error=error or None,
+    )
     return PlaybackSnapshot(now=now, playlist=playlist, error=error)
 
 
@@ -234,6 +277,12 @@ def build_page(
         # Resolve per request so a scheme change (Caelestia wallpaper/theme
         # switch) is picked up on the next page load.
         palette = resolve_palette(theme_file)
+        log_event(
+            _WEBAPP_LOG,
+            "webapp.page_load",
+            theme_mode=palette.mode,
+            theme_primary=palette.primary,
+        )
         state: dict[str, Any] = {
             "snapshot": PlaybackSnapshot(),
             "selected_track": None,
@@ -314,6 +363,15 @@ def build_page(
                 return
             snapshot: PlaybackSnapshot = state["snapshot"]
             device_id = snapshot.now.device_id if snapshot.now else None
+            log_event(
+                _WEBAPP_LOG,
+                "webapp.play_requested",
+                track_id=track.id,
+                track_name=track.name,
+                playlist_id=playlist.id if playlist is not None else None,
+                position=position,
+                device_id=device_id,
+            )
             try:
                 if playlist is not None and playlist.id:
                     await run.io_bound(
@@ -328,6 +386,14 @@ def build_page(
                         manager.play_track, track.uri, device_id or None
                     )
             except Exception as exc:  # noqa: BLE001 - shown in a toast
+                log_event(
+                    _WEBAPP_LOG,
+                    "webapp.play_failed",
+                    level="WARNING",
+                    track_id=track.id,
+                    error_type=type(exc).__name__,
+                    error=describe_error(exc),
+                )
                 ui.notify(
                     f"Could not play {track.name}: {describe_error(exc)}",
                     type="negative",
@@ -335,6 +401,13 @@ def build_page(
                 rating_panel.refresh()
                 playlist_panel.refresh()
                 return
+            log_event(
+                _WEBAPP_LOG,
+                "webapp.play_started",
+                track_id=track.id,
+                playlist_id=playlist.id if playlist is not None else None,
+                device_id=device_id,
+            )
             ui.notify(
                 f"Playing {track.name} in "
                 f"{playlist.name if playlist else 'active context'}",
@@ -405,8 +478,25 @@ def build_page(
                             source="webapp",
                         )
                     except Exception as exc:  # noqa: BLE001 - shown in a toast
+                        log_event(
+                            _WEBAPP_LOG,
+                            "webapp.rate_failed",
+                            level="WARNING",
+                            track_id=song.id,
+                            score=score,
+                            error_type=type(exc).__name__,
+                            error=str(exc),
+                        )
                         ui.notify(f"Could not save rating: {exc}", type="negative")
                         return
+                    log_event(
+                        _WEBAPP_LOG,
+                        "webapp.rating_saved",
+                        track_id=saved.track_id,
+                        score=score,
+                        average=saved.rating,
+                        count=saved.count,
+                    )
                     ui.notify(
                         f"Rated {saved.name} {score}/10 → global "
                         f"{format_rating(saved.rating)}/10 "
@@ -435,15 +525,37 @@ def build_page(
             if playlist is None:
                 ui.notify("No playlist to sync.", type="warning")
                 return
+            log_event(
+                _WEBAPP_LOG,
+                "webapp.sync_requested",
+                playlist_id=playlist.id,
+                playlist_name=playlist.name,
+            )
             try:
                 result = await run.io_bound(
                     apply_ratings, manager, store, playlist.id
                 )
             except Exception as exc:  # noqa: BLE001 - shown in a toast
+                log_event(
+                    _WEBAPP_LOG,
+                    "webapp.sync_failed",
+                    level="WARNING",
+                    playlist_id=playlist.id,
+                    error_type=type(exc).__name__,
+                    error=describe_error(exc),
+                )
                 ui.notify(f"Sync failed: {describe_error(exc)}", type="negative")
                 return
             if result is None:
                 return
+            log_event(
+                _WEBAPP_LOG,
+                "webapp.sync_done",
+                playlist_id=result.playlist_id,
+                changed=result.changed,
+                rated_count=result.rated_count,
+                unrated_count=result.unrated_count,
+            )
             if result.changed:
                 ui.notify(
                     f"Synced {playlist.name}: {result.rated_count} rated "
@@ -543,7 +655,13 @@ def build_page(
                             )
 
         def remove_rating(track_id: str) -> None:
-            store.remove(track_id)
+            removed = store.remove(track_id)
+            log_event(
+                _WEBAPP_LOG,
+                "webapp.rating_removed",
+                track_id=track_id,
+                removed=removed,
+            )
             ui.notify("Rating removed", type="info")
             rating_panel.refresh()
             playlist_panel.refresh()
@@ -595,25 +713,52 @@ def build_page(
             if should_pause_polling(state["last_activity"], idle_timeout):
                 if not state["idle"]:
                     state["idle"] = True
+                    log_event(
+                        _WEBAPP_LOG,
+                        "webapp.idle",
+                        idle_timeout_seconds=idle_timeout,
+                    )
                     activity_banner.refresh()
                 return
             if state["idle"]:
                 state["idle"] = False
+                log_event(_WEBAPP_LOG, "webapp.resumed")
                 activity_banner.refresh()
             if state["loading"]:
+                log_event(
+                    _WEBAPP_LOG,
+                    "webapp.refresh_skipped",
+                    level="DEBUG",
+                    reason="already loading",
+                )
                 return
             state["loading"] = True
             cached = None if force_playlist else state["snapshot"].playlist
+            log_event(
+                _WEBAPP_LOG,
+                "webapp.refresh",
+                level="DEBUG",
+                force_playlist=force_playlist,
+                cached_playlist=bool(cached),
+            )
             try:
                 snapshot = await run.io_bound(
                     load_snapshot, manager, cached_playlist=cached
                 )
             except Exception as exc:  # noqa: BLE001 - shown in the UI
                 snapshot = PlaybackSnapshot(error=describe_error(exc))
+                log_event(
+                    _WEBAPP_LOG,
+                    "webapp.refresh_failed",
+                    level="ERROR",
+                    error_type=type(exc).__name__,
+                    error=describe_error(exc),
+                )
             finally:
                 state["loading"] = False
             if snapshot is None:
                 return
+            previous = state["snapshot"]
             state["snapshot"] = snapshot
             state["last_updated"] = datetime.now().strftime("%H:%M:%S")
             now = snapshot.now
@@ -625,6 +770,31 @@ def build_page(
                         del history[:-20]
             if not state["manual_selection"]:
                 state["selected_track"] = None
+            prev_now = previous.now
+            prev_sig = (
+                (prev_now.track.id, prev_now.is_playing, prev_now.device_name)
+                if prev_now is not None
+                else None
+            )
+            new_sig = (
+                (now.track.id, now.is_playing, now.device_name)
+                if now is not None
+                else None
+            )
+            if prev_sig != new_sig:
+                log_event(
+                    _WEBAPP_LOG,
+                    "webapp.playback_changed",
+                    track_id=now.track.id if now is not None else None,
+                    is_playing=now.is_playing if now is not None else False,
+                    device_name=now.device_name if now is not None else None,
+                    playlist_id=(
+                        snapshot.playlist.id
+                        if snapshot.playlist is not None
+                        else None
+                    ),
+                    error=snapshot.error or None,
+                )
             error_banner.refresh()
             playback_panel.refresh()
             rating_panel.refresh()
@@ -635,14 +805,22 @@ def build_page(
             state["last_activity"] = time.monotonic()
             state["idle"] = False
             activity_banner.refresh()
+            log_event(
+                _WEBAPP_LOG,
+                "webapp.manual_refresh",
+                level="DEBUG",
+            )
             await refresh(force_playlist=True)
 
         async def on_activity(_event: Any) -> None:
+            was_idle = state["idle"]
             state["last_activity"] = time.monotonic()
             if state["idle"]:
                 state["idle"] = False
                 activity_banner.refresh()
                 await refresh()
+            if was_idle:
+                log_event(_WEBAPP_LOG, "webapp.activity_resumed")
 
         ui.add_body_html(
             """
@@ -729,6 +907,16 @@ def run_webapp(
     """Build the page and start NiceGUI's server (blocking)."""
     from nicegui import ui
 
+    log_event(
+        _WEBAPP_LOG,
+        "webapp.start",
+        host=host,
+        port=port,
+        poll_interval=poll_interval,
+        idle_timeout=idle_timeout,
+        show=show,
+        theme_file=theme_file,
+    )
     build_page(
         manager,
         store or RatingStore(),
@@ -736,14 +924,22 @@ def run_webapp(
         idle_timeout=idle_timeout,
         theme_file=theme_file,
     )
-    ui.run(
-        host=host,
-        port=port,
-        title="Spotify Song Rater",
-        dark=True,
-        show=show,
-        reload=False,
-    )
+    try:
+        ui.run(
+            host=host,
+            port=port,
+            title="Spotify Song Rater",
+            dark=True,
+            show=show,
+            reload=False,
+        )
+    finally:
+        log_event(
+            _WEBAPP_LOG,
+            "webapp.stop",
+            host=host,
+            port=port,
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

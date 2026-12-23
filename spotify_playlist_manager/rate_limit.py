@@ -402,6 +402,16 @@ class RateLimitGuard:
             memory = _InMemoryStore()
             self._store = memory
             self._timestamps = memory.state.timestamps
+        log_event(
+            _RATE_LIMIT_LOG,
+            "rate_limit.init",
+            level="DEBUG",
+            enabled=self._enabled,
+            requests_per_window=self._requests_per_window,
+            window_seconds=self._window_seconds,
+            state_path=str(self._state_path) if self._state_path else None,
+            shared=self._state_path is not None,
+        )
 
     @classmethod
     def from_env(cls, **kwargs: Any) -> "RateLimitGuard":
@@ -474,6 +484,7 @@ class RateLimitGuard:
         """
         if not self._enabled:
             return
+        logged_wait = False
         while True:
             now = time.time()
             acquired, wait = self._store.transaction(
@@ -481,6 +492,16 @@ class RateLimitGuard:
             )
             if acquired:
                 return
+            if not logged_wait:
+                log_event(
+                    _RATE_LIMIT_LOG,
+                    "rate_limit.wait",
+                    level="DEBUG",
+                    wait_seconds=round(wait, 3),
+                    shared=self._state_path is not None,
+                    state_path=str(self._state_path) if self._state_path else None,
+                )
+                logged_wait = True
             time.sleep(max(wait, 0.001))
 
     def record_429(

@@ -14,6 +14,18 @@ Loggers
 ``spotify_playlist_manager.playback`` playback state changes
 ``spotify_playlist_manager.auth``     token / credential lifecycle
 ``spotify_playlist_manager.stream``   librespot subprocess lifecycle
+``spotify_playlist_manager.mpris``    MPRIS bridge lifecycle, polling, controls
+``spotify_playlist_manager.soloist``  Soloist daemon / ``ctl`` lifecycle
+``spotify_playlist_manager.ui``       desktop JSON ``ui`` commands
+``spotify_playlist_manager.ui_state`` persisted desktop-UI state
+``spotify_playlist_manager.cli``      CLI command start/finish/errors
+``spotify_playlist_manager.webapp``   NiceGUI web app lifecycle and actions
+``spotify_playlist_manager.ratings``  rating store + playlist sync
+``spotify_playlist_manager.rate_limit`` shared API pacing / 429 cooldown
+``spotify_playlist_manager.live``      playback watcher + playlist lookup
+``spotify_playlist_manager.theme``     theme palette resolution
+``spotify_playlist_manager.votes``     SQLite vote store + playlist ordering
+``spotify_playlist_manager.export``    playlist JSON export
 """
 
 from __future__ import annotations
@@ -45,6 +57,8 @@ _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"\bspak_[A-Za-z0-9_-]+"),
     # Spotify secrets in env / .env lines  —  ``client_secret=VALUE``
     re.compile(r"(?i)(client[_-]?secret)\s*[=:]\s*\S+"),
+    # Refresh tokens / API keys in env or JSON-like messages.
+    re.compile(r"(?i)((?:refresh[_-]?token|api[_-]?key)\s*[=:]\s*)\S+"),
     # ``access_token=VALUE``  or  ``access_token: VALUE``  —  value may
     # contain spaces (e.g. ``Bearer <token>``), so we use ``.+`` instead
     # of ``\S+``.
@@ -185,6 +199,8 @@ class StructuredJsonFormatter(logging.Formatter):
             ).strftime("%Y-%m-%dT%H:%M:%S.") + f"{record.msecs:03.0f}Z",
             "level": record.levelname,
             "logger": record.name,
+            "component": _component_name(record.name),
+            "pid": record.process or os.getpid(),
             "event": record.getMessage(),
         }
 
@@ -209,6 +225,16 @@ class StructuredJsonFormatter(logging.Formatter):
             doc["exception"] = exc_doc
 
         return json.dumps(doc, ensure_ascii=False, default=str)
+
+
+def _component_name(logger_name: str) -> str:
+    """Short component name used for filtering in the JSON log."""
+    prefix = "spotify_playlist_manager."
+    if logger_name.startswith(prefix):
+        return logger_name[len(prefix):] or "root"
+    if logger_name == "spotify_playlist_manager":
+        return "root"
+    return logger_name.rsplit(".", 1)[-1]
 
 
 def _json_safe(val: Any) -> Any:
@@ -272,9 +298,18 @@ def _get_logger(name: str) -> logging.Logger:
     return _LOGGERS[name]
 
 
+def _level_value(level: int | str) -> int:
+    if isinstance(level, str):
+        return getattr(logging, level.upper(), logging.INFO)
+    return int(level)
+
+
 def log_event(
     logger: str | logging.Logger,
     event: str,
+    *,
+    level: int | str = logging.INFO,
+    exc_info: bool = False,
     **fields: Any,
 ) -> None:
     """Emit a structured log event with arbitrary extra fields.
@@ -285,6 +320,12 @@ def log_event(
         Logger name (string) or a ``logging.Logger`` instance.
     event:
         Human-readable event description (becomes ``record.getMessage()``).
+    level:
+        Log level name (``"DEBUG"``, ``"INFO"``, ``"WARNING"``,
+        ``"ERROR"``) or integer.  Polling ticks and other high-frequency
+        diagnostics use ``"DEBUG"`` so the default INFO file stays readable.
+    exc_info:
+        Attach the active exception traceback when True.
     **fields:
         Arbitrary key-value pairs attached to the record via ``extra=``.
         These are serialised by :class:`StructuredJsonFormatter` and
@@ -294,7 +335,19 @@ def log_event(
         logger_obj = _get_logger(logger)
     else:
         logger_obj = logger
-    logger_obj.info(event, extra=fields)
+    # Reserve logging.LogRecord's own attribute names; never let a field
+    # name turn a log call into a KeyError inside logging.makeRecord().
+    safe_fields = {
+        (
+            f"field_{key}"
+            if key in _LOG_RECORD_BUILTINS or key in ("message", "asctime")
+            else key
+        ): value
+        for key, value in fields.items()
+    }
+    logger_obj.log(
+        _level_value(level), event, extra=safe_fields, exc_info=exc_info
+    )
 
 
 # ---------------------------------------------------------------------------

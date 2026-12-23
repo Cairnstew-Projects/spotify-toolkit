@@ -27,17 +27,22 @@ each track payload carries ``rating`` (number or null), ``rating_count`` and
 from __future__ import annotations
 
 import json
+import logging
 import os
+import time
 from typing import Any, Mapping
 
 from .client import PlaylistManager
 from .errors import SpotifyPlaylistError
+from .logging_config import log_event
 from .models import NowPlaying, Playlist, Track
 from .ratings import Rating, RatingStore, apply_ratings, format_rating
 from .soloist import SoloistDevice
 from .mpris import SoloistBackend, choose_backend
 from .ui_state import UIStateStore
 from .utils import playlist_id_from_ref, track_uri_from_ref
+
+_UI_LOG = logging.getLogger("spotify_playlist_manager.ui")
 
 
 def _track_from_payload(data: Mapping[str, Any]) -> Track:
@@ -125,11 +130,20 @@ class UIService:
 
     def playback_backend(self) -> Any:
         """Resolve the playback backend using the ``auto/soloist/web`` rule."""
-        return choose_backend(
+        backend = choose_backend(
             self._backend,
             soloist_device=self.soloist_device,
             manager_factory=lambda: self.manager,
         )
+        log_event(
+            _UI_LOG,
+            "ui.backend_resolved",
+            level="DEBUG",
+            requested=self._backend,
+            backend=type(backend).__name__,
+            data_dir=self._data_dir,
+        )
+        return backend
 
     # -- payload helpers --------------------------------------------------
     def _track_payload(self, track: Track) -> dict[str, Any]:
@@ -160,9 +174,17 @@ class UIService:
     # -- reading ----------------------------------------------------------
     def playlists(self) -> dict[str, Any]:
         playlists = self.manager.playlists()
+        last_id = self.state.last_playlist_id
+        log_event(
+            _UI_LOG,
+            "ui.playlists_loaded",
+            level="DEBUG",
+            playlist_count=len(playlists),
+            last_playlist_id=last_id,
+        )
         return {
             "playlists": [self._playlist_payload(item) for item in playlists],
-            "last_playlist_id": self.state.last_playlist_id,
+            "last_playlist_id": last_id,
         }
 
     def playlist(self, ref: str) -> dict[str, Any]:
@@ -171,6 +193,13 @@ class UIService:
         summary["track_count"] = len(playlist.tracks) or summary["track_count"]
         tracks = [self._track_payload(track) for track in playlist.tracks]
         self._remember_playlist(playlist.id)
+        log_event(
+            _UI_LOG,
+            "ui.playlist_loaded",
+            playlist_id=playlist.id,
+            playlist_name=playlist.name,
+            track_count=len(tracks),
+        )
         return {"playlist": summary, "tracks": tracks}
 
     def search(self, query: str, limit: int = 20) -> dict[str, Any]:
@@ -178,17 +207,42 @@ class UIService:
         tracks: list[Track] = []
         if text:
             tracks = self.manager.search(text, limit=max(1, int(limit)))
+        log_event(
+            _UI_LOG,
+            "ui.search",
+            query=text,
+            limit=limit,
+            result_count=len(tracks),
+        )
         return {
             "query": text,
             "tracks": [self._track_payload(track) for track in tracks],
         }
 
     def now(self) -> dict[str, Any]:
-        now = self.current_playback()
+        backend = self.playback_backend()
+        now = backend.now_playing()
         if now is None:
+            log_event(
+                _UI_LOG,
+                "ui.now",
+                level="DEBUG",
+                playing=False,
+                backend=type(backend).__name__,
+            )
             return {"playing": False, "now": None}
         payload = now.to_dict()
         payload["track"] = self._track_payload(now.track)
+        log_event(
+            _UI_LOG,
+            "ui.now",
+            level="DEBUG",
+            playing=True,
+            track_id=now.track.id,
+            is_playing=now.is_playing,
+            device_name=now.device_name,
+            backend=type(backend).__name__,
+        )
         return {"playing": True, "now": payload}
 
     def current_playback(self) -> NowPlaying | None:
@@ -196,6 +250,14 @@ class UIService:
 
     def ratings(self, limit: int = 100) -> dict[str, Any]:
         entries = self.store.all_ratings(limit=max(0, int(limit)))
+        log_event(
+            _UI_LOG,
+            "ui.ratings_listed",
+            level="DEBUG",
+            rating_count=len(entries),
+            total=len(self.store),
+            limit=limit,
+        )
         return {
             "ratings": [self._rating_payload(entry) for entry in entries],
             "total": len(self.store),
@@ -235,14 +297,48 @@ class UIService:
 
         for device in devices:
             if usable(device) and device.get("is_active"):
+                log_event(
+                    _UI_LOG,
+                    "ui.web_device_selected",
+                    level="DEBUG",
+                    device_id=str(device["id"]),
+                    device_name=device.get("name"),
+                    devices=len(devices),
+                    reason="active",
+                )
                 return str(device["id"])
         preferred = self.soloist_device.name
         for device in devices:
             if usable(device) and device.get("name") == preferred:
+                log_event(
+                    _UI_LOG,
+                    "ui.web_device_selected",
+                    level="DEBUG",
+                    device_id=str(device["id"]),
+                    device_name=device.get("name"),
+                    devices=len(devices),
+                    reason="preferred",
+                )
                 return str(device["id"])
         for device in devices:
             if usable(device):
+                log_event(
+                    _UI_LOG,
+                    "ui.web_device_selected",
+                    level="DEBUG",
+                    device_id=str(device["id"]),
+                    device_name=device.get("name"),
+                    devices=len(devices),
+                    reason="available",
+                )
                 return str(device["id"])
+        log_event(
+            _UI_LOG,
+            "ui.no_web_device",
+            level="WARNING",
+            devices=len(devices),
+            preferred_device=preferred,
+        )
         raise SpotifyPlaylistError(self._no_device_message())
 
     def play_track(
@@ -274,6 +370,15 @@ class UIService:
                 self.manager.play_track(uri, device_id=device_id)
             used = "web"
         self._remember_playlist(playlist_id)
+        log_event(
+            _UI_LOG,
+            "ui.play_track",
+            track_uri=uri,
+            playlist_id=playlist_id,
+            position=position,
+            backend=used,
+            device_id=device_id,
+        )
         return {"uri": uri, "backend": used, "device_id": device_id}
 
     def play_playlist(self, ref: str) -> dict[str, Any]:
@@ -283,21 +388,25 @@ class UIService:
         if isinstance(backend, SoloistBackend):
             backend.play(uri)
             self._remember_playlist(playlist_id)
-            return {
+            result = {
                 "playlist_id": playlist_id,
                 "uri": uri,
                 "backend": "soloist",
                 "device_id": None,
             }
+            log_event(_UI_LOG, "ui.play_playlist", **result)
+            return result
         device_id = self._web_device_id()
         self.manager.play_context(device_id, uri)
         self._remember_playlist(playlist_id)
-        return {
+        result = {
             "playlist_id": playlist_id,
             "uri": uri,
             "backend": "web",
             "device_id": device_id,
         }
+        log_event(_UI_LOG, "ui.play_playlist", **result)
+        return result
 
     def set_volume(self, percent: int) -> dict[str, Any]:
         """Set Spotify playback volume (0-100) on the active backend."""
@@ -311,7 +420,9 @@ class UIService:
             device_id = self._web_device_id()
             self.manager.set_volume(device_id, level)
             used = "web"
-        return {"volume": level, "backend": used, "device_id": device_id}
+        result = {"volume": level, "backend": used, "device_id": device_id}
+        log_event(_UI_LOG, "ui.volume_set", **result)
+        return result
 
     # -- rating -----------------------------------------------------------
     def rate(
@@ -353,6 +464,15 @@ class UIService:
             metadata=merged_metadata,
             source="ui",
         )
+        log_event(
+            _UI_LOG,
+            "ui.rating_saved",
+            track_id=entry.track_id,
+            score=int(score),
+            average=entry.rating,
+            count=entry.count,
+            current=current,
+        )
         return {
             "track_id": entry.track_id,
             "score": int(score),
@@ -366,17 +486,26 @@ class UIService:
         clean = track_id.strip()
         if not clean:
             raise ValueError("track id is empty")
-        return {"track_id": clean, "removed": self.store.remove(clean)}
+        removed = self.store.remove(clean)
+        log_event(
+            _UI_LOG,
+            "ui.rating_removed",
+            track_id=clean,
+            removed=removed,
+        )
+        return {"track_id": clean, "removed": removed}
 
     def sync(self, ref: str, *, dry_run: bool = False) -> dict[str, Any]:
         result = apply_ratings(self.manager, self.store, ref, dry_run=dry_run)
-        return {
+        payload = {
             "playlist_id": result.playlist_id,
             "changed": result.changed,
             "rated_count": result.rated_count,
             "unrated_count": result.unrated_count,
             "dry_run": dry_run,
         }
+        log_event(_UI_LOG, "ui.sync", **payload)
+        return payload
 
 
 # ── CLI wiring ──────────────────────────────────────────────────────────
@@ -493,6 +622,59 @@ def _track_from_args(args: Any) -> Track:
     )
 
 
+def _ui_args_summary(args: Any) -> dict[str, Any]:
+    """Small, secret-free summary of a ``ui`` command's arguments."""
+    keys = (
+        "playlist", "track", "query", "score", "volume", "limit",
+        "position", "dry_run", "db", "data_dir", "backend", "flow",
+        "track_id",
+    )
+    summary: dict[str, Any] = {}
+    for key in keys:
+        if hasattr(args, key):
+            value = getattr(args, key)
+            if value is not None:
+                summary[key] = value
+    if getattr(args, "track_json", None):
+        summary["track_json"] = True
+    return summary
+
+
+def _ui_result_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Compact summary of a UI command's returned payload for logging."""
+    summary: dict[str, Any] = {}
+    for key in (
+        "playlist_id", "backend", "device_id", "volume", "rating",
+        "count", "score", "total", "changed", "rated_count",
+        "unrated_count", "dry_run", "playing", "query", "removed",
+        "last_playlist_id", "track_id",
+    ):
+        if key in payload:
+            summary[key] = payload[key]
+    if isinstance(payload.get("playlists"), list):
+        summary["playlist_count"] = len(payload["playlists"])
+    if isinstance(payload.get("tracks"), list):
+        summary["track_count"] = len(payload["tracks"])
+    if isinstance(payload.get("ratings"), list):
+        summary["rating_count"] = len(payload["ratings"])
+    playlist = payload.get("playlist")
+    if isinstance(playlist, Mapping):
+        summary["playlist_id"] = playlist.get("id")
+        summary["playlist_name"] = playlist.get("name")
+        if isinstance(playlist.get("track_count"), int):
+            summary["playlist_track_count"] = playlist["track_count"]
+    track = payload.get("track")
+    if isinstance(track, Mapping):
+        summary["track_id"] = track.get("id")
+    now_payload = payload.get("now")
+    if isinstance(now_payload, Mapping):
+        track_data = now_payload.get("track")
+        if isinstance(track_data, Mapping):
+            summary["track_id"] = track_data.get("id")
+        summary["is_playing"] = now_payload.get("is_playing")
+    return summary
+
+
 def cmd_ui(mgr: PlaylistManager | None, args: Any) -> None:
     """CLI handler for every ``ui`` subcommand (prints one JSON document)."""
     service = UIService(
@@ -502,6 +684,15 @@ def cmd_ui(mgr: PlaylistManager | None, args: Any) -> None:
         data_dir=getattr(args, "data_dir", None),
     )
     action = args.ui_action
+    args_summary = _ui_args_summary(args)
+    started = time.monotonic()
+    log_event(
+        _UI_LOG,
+        "ui.command_start",
+        level="DEBUG",
+        action=action,
+        ui_args=args_summary,
+    )
     if action == "playlists":
         payload = service.playlists()
     elif action == "playlist":
@@ -532,6 +723,13 @@ def cmd_ui(mgr: PlaylistManager | None, args: Any) -> None:
         payload = service.now()
     else:  # pragma: no cover - argparse restricts actions
         raise ValueError(f"unknown ui action: {action}")
+    log_event(
+        _UI_LOG,
+        "ui.command_finish",
+        action=action,
+        duration_ms=round((time.monotonic() - started) * 1000),
+        result=_ui_result_summary(payload),
+    )
     print(json.dumps(payload, ensure_ascii=False))
 
 

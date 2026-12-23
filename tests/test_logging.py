@@ -81,6 +81,17 @@ class TestRedactionFilter:
         assert "BQDj1234567890" not in rec.msg
         assert "[REDACTED]" in rec.msg
 
+    def test_masks_refresh_token_and_api_key(self) -> None:
+        rec = self._make_record(
+            "refresh_token=refresh123456 api_key=key123456 "
+            "SOLOIST_API_KEY=another_value_123"
+        )
+        self.filt.filter(rec)
+        assert "refresh123456" not in rec.msg
+        assert "key123456" not in rec.msg
+        assert "another_value_123" not in rec.msg
+        assert rec.msg.count("[REDACTED]") >= 2
+
     # -- password in extra fields (list of args, like a subprocess argv) --
 
     def test_masks_password_in_extra_fields_list(self) -> None:
@@ -181,6 +192,8 @@ class TestStructuredJsonFormatter:
         doc = self._emit("spotify_playlist_manager.api", "GET /v1/me")
         assert doc["level"] == "INFO"
         assert doc["logger"] == "spotify_playlist_manager.api"
+        assert doc["component"] == "api"
+        assert isinstance(doc["pid"], int)
         assert doc["event"] == "GET /v1/me"
         assert doc["timestamp"].endswith("Z")
 
@@ -307,6 +320,43 @@ class TestLogEvent:
         assert caplog.records[0].getMessage() == "event here"
         assert getattr(caplog.records[0], "count") == 42
 
+    def test_log_event_supports_level_and_reserved_fields_safely(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.DEBUG, logger="spotify_playlist_manager.test"):
+            log_event(
+                "spotify_playlist_manager.test",
+                "careful",
+                level="WARNING",
+                args="a",
+                msg="m",
+            )
+        assert len(caplog.records) == 1
+        record = caplog.records[0]
+        assert record.levelno == logging.WARNING
+        assert getattr(record, "field_args") == "a"
+        assert getattr(record, "field_msg") == "m"
+
+    def test_log_event_attaches_exception_traceback(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.ERROR, logger="spotify_playlist_manager.test"):
+            try:
+                raise RuntimeError("boom")
+            except RuntimeError:
+                log_event(
+                    "spotify_playlist_manager.test",
+                    "failed",
+                    level="ERROR",
+                    exc_info=True,
+                    code=7,
+                )
+        assert len(caplog.records) == 1
+        record = caplog.records[0]
+        assert record.levelno == logging.ERROR
+        assert record.exc_info is not None
+        assert getattr(record, "code") == 7
+
 
 # ---------------------------------------------------------------------------
 # setup_logging smoke test
@@ -353,3 +403,63 @@ class TestSetupLogging:
             h for h in logger.handlers if isinstance(h, logging.handlers.RotatingFileHandler)
         ]
         assert len(file_handlers) == 1
+
+
+class TestCliLogging:
+    """The CLI writes structured start/finish/error events to the JSON file."""
+
+    def test_ui_command_logs_start_finish_and_fields(self, tmp_path) -> None:
+        from pathlib import Path
+
+        from spotify_playlist_manager import cli
+
+        log_file = Path(str(tmp_path)) / "spm.log"
+        db = Path(str(tmp_path)) / "ratings.json"
+        code = cli.main(
+            [
+                "--log-file", str(log_file),
+                "ui", "--db", str(db), "ratings",
+            ]
+        )
+        assert code == 0
+        docs = [
+            json.loads(line)
+            for line in log_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        events = [doc["event"] for doc in docs]
+        assert "ui.command_finish" in events
+        assert "cli.command_finish" in events
+        for doc in docs:
+            assert doc["component"] in {"cli", "ui"}
+            assert isinstance(doc["pid"], int)
+            assert doc["timestamp"].endswith("Z")
+        finish = next(doc for doc in docs if doc["event"] == "ui.command_finish")
+        assert finish["action"] == "ratings"
+        assert finish["result"]["total"] == 0
+
+    def test_cli_error_is_logged_with_traceback(self, tmp_path) -> None:
+        from pathlib import Path
+
+        from spotify_playlist_manager import cli
+
+        log_file = Path(str(tmp_path)) / "spm-error.log"
+        code = cli.main(
+            [
+                "--log-file", str(log_file),
+                "ui", "rate", "8",
+            ]
+        )
+        assert code == 1
+        docs = [
+            json.loads(line)
+            for line in log_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        error_doc = next(doc for doc in docs if doc["level"] == "ERROR")
+        assert "error:" in error_doc["event"]
+        assert "--track-json" in error_doc["event"]
+        assert error_doc["command"] == "ui"
+        assert error_doc["action"] == "rate"
+        assert error_doc["exception"]["type"] == "ValueError"
+        assert "traceback" in error_doc["exception"]

@@ -24,6 +24,29 @@ def test_ui_state_store_round_trip(tmp_path):
     assert reopened.last_playlist_id == "p1"
 
 
+def test_ui_state_logs_changes_and_failures(tmp_path):
+    import logging
+
+    path = tmp_path / "state" / "ui-state.json"
+    logger = logging.getLogger("spotify_playlist_manager.ui_state")
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    old_level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    try:
+        store = UIStateStore(path)
+        store.set_last_playlist_id("p1")
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+    events = [record.getMessage() for record in records]
+    assert "ui_state.load_empty" in events
+    assert "ui_state.last_playlist_set" in events
+    assert "ui_state.saved" in events
+
+
 def test_ui_state_store_ignores_corrupt_and_empty_ids(tmp_path):
     path = tmp_path / "ui-state.json"
     path.write_text("not-json", encoding="utf-8")

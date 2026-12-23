@@ -77,6 +77,7 @@ load_dotenv()
 def _env_or_raise(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if not value:
+        log_event(_AUTH_LOG, "auth.missing_env", env=name)
         raise ConfigurationError(
             f"Missing {name}. Set it in your environment or .env file — "
             "copy .env.example and fill it in."
@@ -85,6 +86,12 @@ def _env_or_raise(name: str) -> str:
 
 
 def _cache_handler(cache_path: str | Path) -> CacheFileHandler:
+    log_event(
+        _AUTH_LOG,
+        "auth.cache_handler",
+        level="DEBUG",
+        cache_path=str(cache_path),
+    )
     return CacheFileHandler(cache_path=str(cache_path))
 
 
@@ -103,6 +110,7 @@ def client_from_env(flow: str = "user", **kwargs: Any) -> spotipy.Spotify:
     if flow == "token":
         token = os.environ.get("SPOTIFY_ACCESS_TOKEN", "").strip()
         if not token:
+            log_event(_AUTH_LOG, "auth.token_missing", flow=flow)
             raise AuthenticationError(
                 "flow='token' requires SPOTIFY_ACCESS_TOKEN in the environment."
             )
@@ -132,7 +140,9 @@ def client_from_env(flow: str = "user", **kwargs: Any) -> spotipy.Spotify:
         _AUTH_LOG,
         "auth.pkce_init",
         cache_exists=cache_exists,
+        cache_path=cache_path,
         redirect_uri=redirect_uri,
+        scope=scope,
     )
 
     auth_manager = spotipy.SpotifyPKCE(
@@ -161,12 +171,28 @@ def client_from_credentials(
     ``client_secret`` is required for the ``"app"`` flow.
     """
     if flow == "app":
+        log_event(
+            _AUTH_LOG,
+            "auth.credentials_init",
+            flow=flow,
+            redirect_uri=redirect_uri,
+            scope=scope,
+            cache_path=str(cache_path),
+        )
         auth_manager = spotipy.SpotifyClientCredentials(
             client_id=client_id,
             client_secret=client_secret,
         )
         return _spotify_client(auth_manager=auth_manager)
 
+    log_event(
+        _AUTH_LOG,
+        "auth.credentials_init",
+        flow=flow,
+        redirect_uri=redirect_uri,
+        scope=scope,
+        cache_path=str(cache_path),
+    )
     auth_manager = spotipy.SpotifyPKCE(
         client_id=client_id,
         redirect_uri=redirect_uri,

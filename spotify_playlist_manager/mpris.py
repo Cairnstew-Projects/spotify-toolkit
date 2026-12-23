@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .logging_config import log_event
 from .models import NowPlaying
 from .soloist import SoloistDevice, SoloistError
 
@@ -227,12 +228,50 @@ class WebApiBackend:
         self.manager.client.repeat(mode)
 
 
+def _soloist_device_fields(device: Any) -> dict[str, Any]:
+    return {
+        "device_name": getattr(device, "name", None),
+        "data_path": (
+            str(device.data_path)
+            if getattr(device, "data_path", None) is not None
+            else None
+        ),
+    }
+
+
 def soloist_reachable(device: SoloistDevice) -> bool:
     """True when a Soloist daemon is running and answers ``ctl now``."""
     try:
-        return device.playback_state() is not None
-    except SoloistError:
+        reachable = device.playback_state() is not None
+    except SoloistError as exc:
+        log_event(
+            _MPRIS_LOG,
+            "mpris.soloist_probe",
+            level="DEBUG",
+            reachable=False,
+            error=str(exc),
+            **_soloist_device_fields(device),
+        )
         return False
+    except Exception as exc:  # noqa: BLE001 - probe must not break backend selection
+        log_event(
+            _MPRIS_LOG,
+            "mpris.soloist_probe",
+            level="DEBUG",
+            reachable=False,
+            error_type=type(exc).__name__,
+            error=str(exc),
+            **_soloist_device_fields(device),
+        )
+        return False
+    log_event(
+        _MPRIS_LOG,
+        "mpris.soloist_probe",
+        level="DEBUG",
+        reachable=reachable,
+        **_soloist_device_fields(device),
+    )
+    return reachable
 
 
 def choose_backend(
@@ -250,17 +289,41 @@ def choose_backend(
     if kind in ("auto", "soloist") and device is None:
         device = SoloistDevice()
 
-    if kind == "soloist" or (kind == "auto" and device is not None and soloist_reachable(device)):
+    reachable = kind == "soloist"
+    if kind == "auto" and device is not None:
+        reachable = soloist_reachable(device)
+
+    if kind == "soloist" or (kind == "auto" and reachable):
         if device is None:  # pragma: no cover - defensive
             raise MprisError("no Soloist device configured")
-        _MPRIS_LOG.info("MPRIS backend: soloist (%s)", device.data_path)
+        log_event(
+            _MPRIS_LOG,
+            "mpris.backend_selected",
+            backend="soloist",
+            requested=kind,
+            reason="explicit" if kind == "soloist" else "reachable",
+            **_soloist_device_fields(device),
+        )
         return SoloistBackend(device)
 
     if manager_factory is None:
         from .client import PlaylistManager
 
         manager_factory = PlaylistManager.from_env
-    _MPRIS_LOG.info("MPRIS backend: Spotify Web API")
+    log_event(
+        _MPRIS_LOG,
+        "mpris.backend_selected",
+        backend="web",
+        requested=kind,
+        device_present=device is not None,
+        reason=(
+            "explicit"
+            if kind == "web"
+            else "probe_failed"
+            if device is not None
+            else "no_soloist_device"
+        ),
+    )
     return WebApiBackend(manager_factory())
 
 
@@ -280,6 +343,15 @@ class MprisController:
         self.state = MprisState()
         self.on_quit: Any = None
         self._captured_at = time.monotonic()
+        self._last_refresh_error: str | None = None
+        log_event(
+            _MPRIS_LOG,
+            "mpris.controller_init",
+            level="DEBUG",
+            identity=self.identity,
+            desktop_entry=self.desktop_entry,
+            backend=type(backend).__name__,
+        )
 
     # -- state ---------------------------------------------------------
     def refresh(self) -> dict[str, Any]:
@@ -287,8 +359,37 @@ class MprisController:
         try:
             now = self.backend.now_playing()
         except Exception as exc:  # noqa: BLE001 - keep serving stale state
-            _MPRIS_LOG.debug("MPRIS refresh failed: %s", exc)
+            message = str(exc)
+            if self._last_refresh_error is None:
+                log_event(
+                    _MPRIS_LOG,
+                    "mpris.refresh_failed",
+                    level="WARNING",
+                    backend=type(self.backend).__name__,
+                    error_type=type(exc).__name__,
+                    error=message,
+                )
+            else:
+                log_event(
+                    _MPRIS_LOG,
+                    "mpris.refresh_failed",
+                    level="DEBUG",
+                    backend=type(self.backend).__name__,
+                    error_type=type(exc).__name__,
+                    error=message,
+                    repeated=True,
+                )
+            self._last_refresh_error = message
             return {}
+        if self._last_refresh_error is not None:
+            log_event(
+                _MPRIS_LOG,
+                "mpris.refresh_recovered",
+                backend=type(self.backend).__name__,
+                previous_error=self._last_refresh_error,
+            )
+            self._last_refresh_error = None
+
         new_state = state_from_now_playing(now)
         old_state = self.state
         self.state = new_state
@@ -304,6 +405,30 @@ class MprisController:
         ):
             if getattr(new_state, attr) != getattr(old_state, attr):
                 changed[name] = getattr(new_state, attr)
+        if changed:
+            log_event(
+                _MPRIS_LOG,
+                "mpris.state_changed",
+                backend=type(self.backend).__name__,
+                changed=sorted(changed),
+                playback_status=new_state.playback_status,
+                previous_playback_status=old_state.playback_status,
+                track_id=new_state.track_id,
+                previous_track_id=old_state.track_id,
+                volume=new_state.volume,
+                loop_status=new_state.loop_status,
+                shuffle=new_state.shuffle,
+                duration_ms=new_state.duration_ms,
+            )
+        else:
+            log_event(
+                _MPRIS_LOG,
+                "mpris.refresh",
+                level="DEBUG",
+                backend=type(self.backend).__name__,
+                playback_status=new_state.playback_status,
+                track_id=new_state.track_id,
+            )
         return changed
 
     def current_position_us(self) -> int:
@@ -318,11 +443,31 @@ class MprisController:
 
     # -- controls ------------------------------------------------------
     def _call(self, fn: Any, *args: Any) -> Any:
+        action = getattr(fn, "__name__", str(fn))
+        started = time.monotonic()
         try:
             result = fn(*args)
         except Exception as exc:  # noqa: BLE001 - never kill the bridge
-            _MPRIS_LOG.warning("MPRIS control %s failed: %s", getattr(fn, "__name__", fn), exc)
+            log_event(
+                _MPRIS_LOG,
+                "mpris.control_failed",
+                level="WARNING",
+                action=action,
+                control_args=list(args),
+                backend=type(self.backend).__name__,
+                error_type=type(exc).__name__,
+                error=str(exc),
+                duration_ms=round((time.monotonic() - started) * 1000),
+            )
             return None
+        log_event(
+            _MPRIS_LOG,
+            "mpris.control",
+            action=action,
+            control_args=list(args),
+            backend=type(self.backend).__name__,
+            duration_ms=round((time.monotonic() - started) * 1000),
+        )
         self.refresh()
         return result
 
@@ -371,6 +516,11 @@ class MprisController:
         self._call(self.backend.play, uri)
 
     def request_quit(self) -> None:
+        log_event(
+            _MPRIS_LOG,
+            "mpris.quit_requested",
+            backend=type(self.backend).__name__,
+        )
         if callable(self.on_quit):
             self.on_quit()
 
@@ -603,6 +753,12 @@ class MprisBridge:
             from dbus_next.aio import MessageBus
             from dbus_next.constants import BusType, NameFlag
         except ImportError as exc:  # pragma: no cover
+            log_event(
+                _MPRIS_LOG,
+                "mpris.dbus_unavailable",
+                level="ERROR",
+                error=str(exc),
+            )
             raise MprisError(
                 "dbus-next is required for MPRIS support."
             ) from exc
@@ -611,9 +767,38 @@ class MprisBridge:
         player_iface = player_cls(self.controller)
         mpris_iface = mpris_cls(self.controller)
 
+        log_event(
+            _MPRIS_LOG,
+            "mpris.bridge_starting",
+            bus_name=self.bus_name,
+            identity=self.controller.identity,
+            interval=self.interval,
+            backend=type(self.controller.backend).__name__,
+            poll_interval_active=self.poll_interval("Playing"),
+            poll_interval_paused=self.poll_interval("Paused"),
+            poll_interval_idle=self.poll_interval("Stopped"),
+        )
+
         await asyncio.to_thread(self.controller.refresh)
 
-        bus = await MessageBus(bus_type=BusType.SESSION).connect()
+        try:
+            bus = await MessageBus(bus_type=BusType.SESSION).connect()
+        except Exception as exc:
+            log_event(
+                _MPRIS_LOG,
+                "mpris.dbus_connect_failed",
+                level="ERROR",
+                bus_name=self.bus_name,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            raise
+        log_event(
+            _MPRIS_LOG,
+            "mpris.dbus_connected",
+            level="DEBUG",
+            bus_name=self.bus_name,
+        )
         bus.export(MPRIS_OBJECT_PATH, mpris_iface)
         bus.export(MPRIS_OBJECT_PATH, player_iface)
 
@@ -630,24 +815,59 @@ class MprisBridge:
             nonlocal name_owned
             active = self.controller.state.playback_status != "Stopped"
             if active and not name_owned:
-                await bus.request_name(
-                    self.bus_name,
-                    NameFlag.REPLACE_EXISTING | NameFlag.ALLOW_REPLACEMENT,
-                )
+                try:
+                    await bus.request_name(
+                        self.bus_name,
+                        NameFlag.REPLACE_EXISTING | NameFlag.ALLOW_REPLACEMENT,
+                    )
+                except Exception as exc:
+                    log_event(
+                        _MPRIS_LOG,
+                        "mpris.name_sync_failed",
+                        level="WARNING",
+                        action="acquire",
+                        bus_name=self.bus_name,
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                    )
+                    return
                 name_owned = True
-                _MPRIS_LOG.info(
-                    "MPRIS bridge on %s (%s)", self.bus_name, self.controller.identity
+                log_event(
+                    _MPRIS_LOG,
+                    "mpris.name_acquired",
+                    bus_name=self.bus_name,
+                    identity=self.controller.identity,
+                    backend=type(self.controller.backend).__name__,
+                    playback_status=self.controller.state.playback_status,
                 )
             elif not active and name_owned:
-                await bus.release_name(self.bus_name)
+                try:
+                    await bus.release_name(self.bus_name)
+                except Exception as exc:
+                    log_event(
+                        _MPRIS_LOG,
+                        "mpris.name_sync_failed",
+                        level="WARNING",
+                        action="release",
+                        bus_name=self.bus_name,
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                    )
+                    return
                 name_owned = False
+                log_event(
+                    _MPRIS_LOG,
+                    "mpris.name_released",
+                    bus_name=self.bus_name,
+                    playback_status=self.controller.state.playback_status,
+                )
 
         await sync_name()
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
-                loop.add_signal_handler(sig, stop_event.set)
+                loop.add_signal_handler(sig, self._on_signal, sig, stop_event)
             except (NotImplementedError, RuntimeError):
                 pass
 
@@ -657,11 +877,21 @@ class MprisBridge:
             nonlocal first_poll
             while not stop_event.is_set():
                 delay = self.poll_interval(self.controller.state.playback_status)
-                if first_poll:
+                is_first = first_poll
+                if is_first:
                     # Probe quickly once so external playback appears promptly,
                     # then settle into the backend-specific cadence.
                     delay = self.interval
                     first_poll = False
+                log_event(
+                    _MPRIS_LOG,
+                    "mpris.poll",
+                    level="DEBUG",
+                    delay_seconds=delay,
+                    playback_status=self.controller.state.playback_status,
+                    backend=type(self.controller.backend).__name__,
+                    first_poll=is_first,
+                )
                 await asyncio.sleep(delay)
                 changed = await asyncio.to_thread(self.controller.refresh)
                 await sync_name()
@@ -673,7 +903,35 @@ class MprisBridge:
             await stop_event.wait()
         finally:
             poll_task.cancel()
+            try:
+                await poll_task
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:  # noqa: BLE001 - log poll task failure
+                log_event(
+                    _MPRIS_LOG,
+                    "mpris.poll_task_failed",
+                    level="ERROR",
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+            log_event(
+                _MPRIS_LOG,
+                "mpris.bridge_stopped",
+                bus_name=self.bus_name,
+                name_owned=name_owned,
+                backend=type(self.controller.backend).__name__,
+            )
             bus.disconnect()
+
+    @staticmethod
+    def _on_signal(sig: int, stop_event: asyncio.Event) -> None:
+        log_event(
+            _MPRIS_LOG,
+            "mpris.signal",
+            signal=signal.Signals(sig).name,
+        )
+        stop_event.set()
 
     def _emit_changes(self, player_iface: Any, changed: dict[str, Any]) -> None:
         values: dict[str, Any] = {}
@@ -682,6 +940,12 @@ class MprisBridge:
                 values[name] = player_iface.metadata_variants()
             else:
                 values[name] = value
+        log_event(
+            _MPRIS_LOG,
+            "mpris.properties_changed",
+            level="DEBUG",
+            properties=sorted(values),
+        )
         player_iface.emit_properties_changed(values)
 
 

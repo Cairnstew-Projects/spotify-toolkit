@@ -181,6 +181,20 @@ class _ApiProxy:
                     reason=exc.reason,
                 )
             raise
+        except Exception as exc:
+            elapsed_ms = round((time.monotonic() - start) * 1000)
+            log_event(
+                _API_LOG,
+                f"{method} {endpoint}",
+                level="ERROR",
+                http_method=method,
+                endpoint=endpoint,
+                status="exception",
+                latency_ms=elapsed_ms,
+                error_type=type(exc).__name__,
+                error=str(exc)[:500],
+            )
+            raise
 
 
 class PlaylistManager:
@@ -236,6 +250,15 @@ class PlaylistManager:
         from .auth import client_from_env
 
         guard = rate_limit if rate_limit is not None else RateLimitGuard.from_env()
+        log_event(
+            _API_LOG,
+            "client.init",
+            level="DEBUG",
+            flow=flow,
+            rate_limit="injected" if rate_limit is not None else "from_env",
+            rate_limit_shared=guard.shared,
+            rate_limit_path=str(guard.state_path) if guard.state_path else None,
+        )
         return cls(client_from_env(flow=flow, **kwargs), rate_limit=guard)
 
     @classmethod
@@ -250,6 +273,15 @@ class PlaylistManager:
         from .auth import client_from_credentials
 
         guard = rate_limit if rate_limit is not None else RateLimitGuard.from_env()
+        log_event(
+            _API_LOG,
+            "client.init",
+            level="DEBUG",
+            flow="credentials",
+            rate_limit="injected" if rate_limit is not None else "from_env",
+            rate_limit_shared=guard.shared,
+            rate_limit_path=str(guard.state_path) if guard.state_path else None,
+        )
         return cls(
             client_from_credentials(client_id, client_secret, **kwargs),
             rate_limit=guard,

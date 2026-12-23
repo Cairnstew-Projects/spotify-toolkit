@@ -42,6 +42,7 @@ Deck / prerequisites
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import time
@@ -62,10 +63,22 @@ def find_librespot() -> str:
     """Return the ``librespot`` binary path, raising a clear error if missing."""
     path = shutil.which("librespot")
     if not path:
+        log_event(
+            _STREAM_LOG,
+            "stream.librespot_missing",
+            level="WARNING",
+            path_env=os.environ.get("PATH", ""),
+        )
         raise SpotifyPlaylistError(
             "librespot is not on PATH. Run `nix develop` (the dev shell provides "
             "it) or install librespot yourself to use streaming."
         )
+    log_event(
+        _STREAM_LOG,
+        "stream.librespot_resolved",
+        level="DEBUG",
+        path=path,
+    )
     return path
 
 
@@ -104,6 +117,13 @@ class ConnectDevice:
     def start(self) -> None:
         """Spawn librespot and wait until its device is registered."""
         if self.running:
+            log_event(
+                _STREAM_LOG,
+                "stream.start_skipped",
+                level="DEBUG",
+                device_name=self.name,
+                pid=self._proc.pid if self._proc is not None else None,
+            )
             return
 
         cmd = [
@@ -123,14 +143,40 @@ class ConnectDevice:
             device_name=self.name,
             backend=self.backend,
             argv=safe_cmd,
+            log_path=self._log_path,
         )
 
-        self._log_fh = open(self._log_path, "a")
-        self._proc = subprocess.Popen(
-            cmd,
-            stdout=self._log_fh,
-            stderr=subprocess.STDOUT,
-            text=True,
+        try:
+            self._log_fh = open(self._log_path, "a")
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=self._log_fh,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+        except Exception as exc:
+            if self._log_fh is not None:
+                handle = self._log_fh
+                self._log_fh = None
+                handle.close()
+            self._proc = None
+            log_event(
+                _STREAM_LOG,
+                "stream.start_failed",
+                level="ERROR",
+                device_name=self.name,
+                backend=self.backend,
+                argv=safe_cmd,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            raise
+        log_event(
+            _STREAM_LOG,
+            "stream.started",
+            level="DEBUG",
+            device_name=self.name,
+            pid=self._proc.pid if self._proc is not None else None,
         )
 
     def wait_until_device(self, check_device_id, timeout: float = STARTUP_WAIT) -> str | None:
@@ -143,6 +189,13 @@ class ConnectDevice:
         """
         start_time = time.monotonic()
         deadline = start_time + timeout
+        log_event(
+            _STREAM_LOG,
+            "stream.wait_device",
+            level="DEBUG",
+            device_name=self.name,
+            timeout_seconds=timeout,
+        )
         while time.monotonic() < deadline:
             for dev in check_device_id():
                 if dev.get("name") == self.name and dev.get("id"):
@@ -155,6 +208,16 @@ class ConnectDevice:
                         wait_seconds=elapsed,
                     )
                     return dev["id"]
+            if self._proc is not None and self._proc.poll() is not None:
+                log_event(
+                    _STREAM_LOG,
+                    "stream.exited",
+                    level="ERROR",
+                    device_name=self.name,
+                    returncode=self._proc.returncode,
+                    log_path=self._log_path,
+                )
+                return None
             time.sleep(POLL_INTERVAL)
         elapsed = round(time.monotonic() - start_time, 1)
         log_event(
@@ -170,15 +233,30 @@ class ConnectDevice:
         """Terminate the librespot process if running."""
         was_running = self._proc is not None and self._proc.poll() is None
         if was_running:
+            pid = self._proc.pid
             self._proc.terminate()
+            forced = False
             try:
                 self._proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
+                forced = True
             log_event(
                 _STREAM_LOG,
                 "stream.stop",
                 device_name=self.name,
+                pid=pid,
+                returncode=self._proc.returncode,
+                forced_kill=forced,
+            )
+        elif self._proc is not None:
+            log_event(
+                _STREAM_LOG,
+                "stream.stop_skipped",
+                level="DEBUG",
+                device_name=self.name,
+                pid=self._proc.pid,
+                returncode=self._proc.returncode,
             )
         self._proc = None
         if self._log_fh is not None:

@@ -8,11 +8,20 @@ cli.py is preserved for `python cli.py` / `python -m` usage.
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
+import time
 
 from spotify_playlist_manager import PlaylistManager
-from spotify_playlist_manager.logging_config import setup_logging, _xdg_state_dir
+from spotify_playlist_manager.logging_config import (
+    RedactionFilter,
+    _xdg_state_dir,
+    log_event,
+    setup_logging,
+)
 from spotify_playlist_manager import ui as ui_cli
+
+_CLI_LOG = logging.getLogger("spotify_playlist_manager.cli")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -693,8 +702,20 @@ def cmd_mpris(mgr: PlaylistManager | None, args: argparse.Namespace) -> None:
     )
 
 
+def _command_action(args: argparse.Namespace) -> str | None:
+    """Return the nested action for multi-level commands, if any."""
+    for attr in ("ui_action", "soloist_action", "ratings_action", "votes_action"):
+        value = getattr(args, attr, None)
+        if value:
+            return str(value)
+    if getattr(args, "command", None) == "stream":
+        return getattr(args, "action", None)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
 
     # -- Logging setup (precedence: CLI flag > env var > default) ----------
@@ -715,6 +736,21 @@ def main(argv: list[str] | None = None) -> int:
         console=True,
     )
 
+    action = _command_action(args)
+    safe_argv = RedactionFilter.redact_argv(raw_argv)
+    started = time.monotonic()
+    log_event(
+        _CLI_LOG,
+        "cli.command_start",
+        level="DEBUG",
+        command=args.command,
+        action=action,
+        flow=args.flow,
+        argv=safe_argv,
+        log_file=log_file,
+        verbose=args.verbose,
+    )
+
     # -- Run the command ---------------------------------------------------
     try:
         mgr = (
@@ -722,10 +758,58 @@ def main(argv: list[str] | None = None) -> int:
             if getattr(args, "needs_manager", True)
             else None
         )
+        if mgr is not None:
+            log_event(
+                _CLI_LOG,
+                "cli.manager_ready",
+                level="DEBUG",
+                command=args.command,
+                action=action,
+            )
         args.func(mgr, args)
+    except SystemExit as exc:
+        if isinstance(exc.code, int):
+            code = exc.code
+            reason = None
+        elif exc.code is None:
+            code = 0
+            reason = None
+        else:
+            code = 1
+            reason = str(exc.code)
+        if reason is not None:
+            print(reason, file=sys.stderr)
+        log_event(
+            _CLI_LOG,
+            "cli.command_exit",
+            level="INFO",
+            command=args.command,
+            action=action,
+            exit_code=code,
+            reason=reason,
+            duration_ms=round((time.monotonic() - started) * 1000),
+        )
+        return code
     except Exception as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        log_event(
+            _CLI_LOG,
+            f"error: {exc}",
+            level="ERROR",
+            exc_info=True,
+            command=args.command,
+            action=action,
+            error_type=type(exc).__name__,
+            duration_ms=round((time.monotonic() - started) * 1000),
+        )
         return 1
+    log_event(
+        _CLI_LOG,
+        "cli.command_finish",
+        command=args.command,
+        action=action,
+        exit_code=0,
+        duration_ms=round((time.monotonic() - started) * 1000),
+    )
     return 0
 
 

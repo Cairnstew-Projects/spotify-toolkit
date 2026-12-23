@@ -66,6 +66,14 @@ def _poll_now_playing(manager: PlaylistManager) -> tuple[NowPlaying | None, bool
         return manager.now_playing(), False
     except spotipy.SpotifyException as exc:
         if exc.http_status != 429:
+            log_event(
+                _PLAYBACK_LOG,
+                "playback.poll_failed",
+                level="ERROR",
+                http_status=exc.http_status,
+                reason=getattr(exc, "reason", None),
+                error=str(exc),
+            )
             raise
         retry_after = retry_after_seconds(getattr(exc, "headers", None))
         reason = getattr(exc, "reason", None)
@@ -79,6 +87,15 @@ def _poll_now_playing(manager: PlaylistManager) -> tuple[NowPlaying | None, bool
             reason=reason,
         )
         return None, True
+    except Exception as exc:
+        log_event(
+            _PLAYBACK_LOG,
+            "playback.poll_failed",
+            level="ERROR",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
+        raise
 
 
 def _playback_key(now: NowPlaying | None) -> dict:
@@ -199,6 +216,12 @@ def watch_now_playing(
         output line per interval.
     """
     last_key: dict | None = None
+    log_event(
+        _PLAYBACK_LOG,
+        "playback.watch_start",
+        interval_seconds=interval,
+        emit_unchanged=emit_unchanged,
+    )
     while True:
         now, rate_limited = _poll_now_playing(manager)
         if rate_limited:
@@ -263,7 +286,16 @@ def find_playlist_for_track(mgr: PlaylistManager, track_id: str) -> str:
         try:
             if any(t.id == track_id for t in mgr.tracks(pl.id)):
                 return pl.id
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - fallback scan is best effort
+            log_event(
+                _PLAYBACK_LOG,
+                "playback.find_playlist_failed",
+                level="DEBUG",
+                playlist_id=pl.id,
+                track_id=track_id,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
             continue
     return ""
 

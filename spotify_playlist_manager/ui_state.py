@@ -14,7 +14,9 @@ import tempfile
 import threading
 from pathlib import Path
 
-_LOG = logging.getLogger(__name__)
+from .logging_config import log_event
+
+_LOG = logging.getLogger("spotify_playlist_manager.ui_state")
 
 ENV_UI_STATE_PATH = "SPOTIFY_UI_STATE_PATH"
 DEFAULT_STATE_RELATIVE = Path("spotify-playlist-manager") / "ui-state.json"
@@ -56,20 +58,81 @@ class UIStateStore:
         """Remember *playlist_id* as the last used playlist."""
         clean = (playlist_id or "").strip()
         if not clean:
+            log_event(
+                _LOG,
+                "ui_state.set_ignored",
+                level="DEBUG",
+                path=str(self._path),
+                reason="empty playlist id",
+            )
             return
         with self._lock:
             if self._data.get("last_playlist_id") == clean:
+                log_event(
+                    _LOG,
+                    "ui_state.unchanged",
+                    level="DEBUG",
+                    path=str(self._path),
+                    playlist_id=clean,
+                )
                 return
             self._data["last_playlist_id"] = clean
             self._save()
+        log_event(
+            _LOG,
+            "ui_state.last_playlist_set",
+            path=str(self._path),
+            playlist_id=clean,
+        )
 
     def _load(self) -> None:
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            raw = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            log_event(
+                _LOG,
+                "ui_state.load_empty",
+                level="DEBUG",
+                path=str(self._path),
+            )
+            return
+        except OSError as exc:
+            log_event(
+                _LOG,
+                "ui_state.load_failed",
+                level="WARNING",
+                path=str(self._path),
+                error=str(exc),
+            )
+            return
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            log_event(
+                _LOG,
+                "ui_state.corrupt",
+                level="WARNING",
+                path=str(self._path),
+            )
             return
         if isinstance(data, dict):
             self._data = dict(data)
+            log_event(
+                _LOG,
+                "ui_state.loaded",
+                level="DEBUG",
+                path=str(self._path),
+                last_playlist_id=self.last_playlist_id,
+                keys=len(self._data),
+            )
+        else:
+            log_event(
+                _LOG,
+                "ui_state.invalid_document",
+                level="WARNING",
+                path=str(self._path),
+                document_type=type(data).__name__,
+            )
 
     def _save(self) -> None:
         try:
@@ -91,7 +154,21 @@ class UIStateStore:
         except OSError as exc:
             # UI state is a convenience; a read-only or missing state dir must
             # never break playlist browsing or playback.
-            _LOG.debug("could not persist UI state to %s: %s", self._path, exc)
+            log_event(
+                _LOG,
+                "ui_state.save_failed",
+                level="WARNING",
+                path=str(self._path),
+                error=str(exc),
+            )
+            return
+        log_event(
+            _LOG,
+            "ui_state.saved",
+            level="DEBUG",
+            path=str(self._path),
+            last_playlist_id=self.last_playlist_id,
+        )
 
 
 __all__ = [

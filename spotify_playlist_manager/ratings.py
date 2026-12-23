@@ -307,6 +307,12 @@ class RatingStore:
         """Delete a rating. Returns True when one existed."""
         with self._lock:
             if track_id not in self._ratings:
+                log_event(
+                    _RATINGS_LOG,
+                    "rating.remove_missing",
+                    level="DEBUG",
+                    track_id=track_id,
+                )
                 return False
             del self._ratings[track_id]
             self._save()
@@ -355,6 +361,12 @@ class RatingStore:
         try:
             raw = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
+            log_event(
+                _RATINGS_LOG,
+                "ratings.load_empty",
+                level="DEBUG",
+                path=str(self._path),
+            )
             return
         except OSError as exc:
             log_event(
@@ -377,49 +389,85 @@ class RatingStore:
 
         entries = document.get("ratings") if isinstance(document, dict) else None
         if not isinstance(entries, dict):
+            log_event(
+                _RATINGS_LOG,
+                "ratings.invalid_document",
+                level="WARNING",
+                path=str(self._path),
+                document_type=type(document).__name__,
+            )
             return
         loaded: dict[str, Rating] = {}
+        skipped = 0
         for track_id, payload in entries.items():
             if not isinstance(track_id, str) or not isinstance(payload, dict):
+                skipped += 1
                 continue
             try:
                 loaded[track_id] = Rating.from_dict(track_id, payload)
             except ValueError:
+                skipped += 1
                 continue
         self._ratings = loaded
+        log_event(
+            _RATINGS_LOG,
+            "ratings.loaded",
+            level="DEBUG",
+            path=str(self._path),
+            rating_count=len(loaded),
+            skipped=skipped,
+        )
 
     def _save(self) -> None:
-        parent = self._path.parent
-        if not parent.exists():
-            parent.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(parent, stat.S_IRWXU)
-            except OSError:
-                pass
-
-        document = {
-            "version": 2,
-            "ratings": {
-                track_id: self._ratings[track_id].to_dict()
-                for track_id in sorted(self._ratings)
-            },
-        }
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=".ratings-", suffix=".tmp", dir=str(parent)
-        )
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(document, handle, indent=2, ensure_ascii=False)
-                handle.write("\n")
-                handle.flush()
-            os.chmod(tmp_name, stat.S_IRUSR | stat.S_IWUSR)
-            os.replace(tmp_name, self._path)
-        except BaseException:
+            parent = self._path.parent
+            if not parent.exists():
+                parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.chmod(parent, stat.S_IRWXU)
+                except OSError:
+                    pass
+
+            document = {
+                "version": 2,
+                "ratings": {
+                    track_id: self._ratings[track_id].to_dict()
+                    for track_id in sorted(self._ratings)
+                },
+            }
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".ratings-", suffix=".tmp", dir=str(parent)
+            )
             try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(document, handle, indent=2, ensure_ascii=False)
+                    handle.write("\n")
+                    handle.flush()
+                os.chmod(tmp_name, stat.S_IRUSR | stat.S_IWUSR)
+                os.replace(tmp_name, self._path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+        except OSError as exc:
+            log_event(
+                _RATINGS_LOG,
+                "ratings.save_failed",
+                level="ERROR",
+                path=str(self._path),
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
             raise
+        log_event(
+            _RATINGS_LOG,
+            "ratings.saved",
+            level="DEBUG",
+            path=str(self._path),
+            rating_count=len(self._ratings),
+        )
 
 
 @dataclass(slots=True)
@@ -478,18 +526,23 @@ def apply_ratings(
     changed = bool(rated_count) and new_keys != original_keys
 
     playlist_key = playlist_id
+    written = False
     if changed and not dry_run:
         uris = [track.uri for track in ordered]
         if any(not uri for uri in uris):
             raise ValueError("Cannot reorder playlist: some tracks have no URI")
         manager.replace_tracks(playlist_id, uris)
-        log_event(
-            _RATINGS_LOG,
-            "rating.playlist_sync",
-            playlist_id=playlist_key,
-            rated_count=rated_count,
-            unrated_count=unrated_count,
-        )
+        written = True
+    log_event(
+        _RATINGS_LOG,
+        "rating.playlist_sync",
+        playlist_id=playlist_key,
+        rated_count=rated_count,
+        unrated_count=unrated_count,
+        changed=changed,
+        written=written,
+        dry_run=dry_run,
+    )
     return RatingSyncResult(
         playlist_id=playlist_key,
         ordered=ordered,

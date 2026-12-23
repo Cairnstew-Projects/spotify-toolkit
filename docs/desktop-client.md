@@ -131,29 +131,130 @@ from services:
   page is idle; the desktop tab does not run the web server (`web.enable =
   false`).
 
-### Inspecting request counts
+## Logging and reviewing activity
 
-API calls are logged to `$XDG_STATE_HOME/spotify-playlist-manager/logs/spm.log`
-as JSON events (`GET ...`, `PUT ...`, `event`, `latency_ms`, `status`). For
-example, to count the last 2000 API events:
+Every moving part writes structured JSON lines to
+`$XDG_STATE_HOME/spotify-playlist-manager/logs/spm.log` (default
+`~/.local/state/spotify-playlist-manager/logs/spm.log`). The file is created
+`0600` in a `0700` directory and rotates at 10 MB with 5 backups. Secrets
+(Spotify tokens, client secrets, Soloist API keys, librespot passwords) are
+masked by the redaction filter before any handler sees them.
+
+### CLI and log levels
+
+- `spotify-playlist-manager ...` writes **INFO** to the file by default and
+  only warnings/errors to stderr.
+- `spotify-playlist-manager -v ...` sets both console and file to **DEBUG**
+  (includes poll ticks and full ctl/API timings).
+- `--log-file PATH` overrides the file; `--no-log-file` disables file logging
+  entirely.
+- Long-running services (`spotify-playlist-manager-mpris`,
+  `spotify-playlist-manager-web`, `spotify-soloist`) are launched through the
+  CLI and share the same log file. QML actions/errors go to the systemd user
+  journal with an `[spm]` prefix.
+
+### Structured JSON fields
+
+Every line is one JSON object:
+
+```json
+{"timestamp":"2026-12-23T01:38:47.513Z","level":"INFO","logger":"spotify_playlist_manager.mpris","component":"mpris","pid":610448,"event":"mpris.state_changed","backend":"SoloistBackend","changed":["PlaybackStatus","Metadata"],"playback_status":"Playing","previous_playback_status":"Paused","track_id":"/com/spotify/track/t4uLU6hMCjMI75M1A2tKUQC","volume":0.97,"loop_status":"Playlist","shuffle":true,"duration_ms":337000}
+```
+
+- `timestamp` UTC, `level`, `logger`, `component` (short filter label), `pid`
+  (helps correlate short-lived `ui` commands), `event` and event-specific
+  fields.
+- Errors include an `exception` object with `type`, `message` and `traceback`.
+- API calls keep their familiar event text: `"GET me/player"`, `"PUT ..."`,
+  with `http_method`, `endpoint`, `status`, `http_status`, `latency_ms`.
+- High-frequency ticks (`mpris.poll`, `mpris.refresh`, `webapp.refresh`,
+  `soloist.ctl` for `now`/`status`, `rate_limit.wait`) are **DEBUG** so the
+  default INFO file stays readable.
+
+### Event map by component
+
+| Component | Representative events |
+|---|---|
+| `cli` | `cli.command_start`, `cli.command_finish`, `cli.command_exit`, error event `error: ...` |
+| `ui` | `ui.command_start` / `ui.command_finish` (`action`, `ui_args`, `result`, `duration_ms`), `ui.playlist_loaded`, `ui.search`, `ui.play_track`, `ui.play_playlist`, `ui.volume_set`, `ui.rating_saved`, `ui.rating_removed`, `ui.sync`, `ui.backend_resolved` |
+| `mpris` | `mpris.backend_selected`, `mpris.soloist_probe`, `mpris.bridge_starting`, `mpris.dbus_connected`, `mpris.name_acquired` / `mpris.name_released`, `mpris.state_changed`, `mpris.control`, `mpris.control_failed`, `mpris.refresh_failed` / `mpris.refresh_recovered`, `mpris.bridge_stopped` |
+| `soloist` | `soloist.start` / `soloist.started`, `soloist.ready`, `soloist.exited`, `soloist.stop`, `soloist.ctl` (controls at INFO; `now`/`status` at DEBUG), `soloist.ctl_failed`, `soloist.setup_api_key` |
+| `api` / `user` | every Web API call (`GET ...`) and user mutation/playback control (`playback.*`, `playlist.*`, `tracks.*`) |
+| `ui_state` | `ui_state.loaded`, `ui_state.last_playlist_set`, `ui_state.saved`, load/save warnings |
+| `auth` / `rate_limit` | `auth.init`, `auth.pkce_init` (cache path + existence), `auth.credentials_init`, `auth.token_used`, `rate_limit.rate_limited` / `rate_limit.quota_exceeded`, `rate_limit.wait` (DEBUG) |
+| `ratings` / `votes` / `export` | `rating.set`, `rating.removed`, `rating.playlist_sync`, `votes.upvote`, `votes.apply`, `export.start` / `export.fetched` / `export.written` |
+| `playback` | live watcher changes (`playback.started`, `playback.track_changed`, `playback.paused`, `playback.resumed`, `playback.quota_exceeded`) |
+| `webapp` | `webapp.start` / `webapp.stop`, `webapp.page_load`, `webapp.refresh`, `webapp.idle` / `webapp.resumed`, `webapp.play_requested`, `webapp.rating_saved`, `webapp.sync_done` |
+| `stream` / `theme` | `stream.start`, `stream.device_registered`, `stream.stop`, `stream.exited`; `theme.loaded`, `theme.invalid_json` |
+
+### Reviewing logs on the host
+
+Follow live activity and service/QML output in one place:
+
+```bash
+# All structured events as they happen
+tail -f ~/.local/state/spotify-playlist-manager/logs/spm.log
+
+# Pretty-print recent events (optional jq; swap jq for python3 -m json.tool)
+tail -n 200 ~/.local/state/spotify-playlist-manager/logs/spm.log \
+  | jq -c '{timestamp, level, component, event, action, backend, result, error}'
+
+# Focus on one component or event prefix
+grep '"component": "mpris"' ~/.local/state/spotify-playlist-manager/logs/spm.log | tail -n 50
+grep '"event": "ui.command_finish"' ~/.local/state/spotify-playlist-manager/logs/spm.log | tail -n 20
+
+# Systemd services + Caelestia QML [spm] lines
+journalctl --user -u spotify-soloist \
+  -u spotify-playlist-manager-mpris \
+  -u spotify-playlist-manager-web \
+  -u caelestia -f
+```
+
+Summary script for the last N log lines (component/level/event counts, recent
+errors, and API request totals):
 
 ```bash
 python3 - <<'PY'
 import collections, json, os
 from pathlib import Path
+
 log = Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")).expanduser() / \
       "spotify-playlist-manager/logs/spm.log"
-counts = collections.Counter()
-for line in log.read_text(errors="replace").splitlines()[-2000:]:
+lines = log.read_text(errors="replace").splitlines()[-2000:]
+docs = []
+for line in lines:
     try:
-        event = json.loads(line).get("event", "")
+        docs.append(json.loads(line))
     except ValueError:
         continue
-    if event.split(" ", 1)[0] in {"GET", "PUT", "POST", "DELETE"}:
-        counts[event] += 1
-for event, count in counts.most_common(10):
-    print(f"{count:5d}  {event}")
+
+by_component = collections.Counter(d.get("component", "?") for d in docs)
+by_level = collections.Counter(d.get("level", "?") for d in docs)
+by_event = collections.Counter(d.get("event", "?") for d in docs)
+api = collections.Counter(
+    d["event"] for d in docs
+    if str(d.get("event", "")).split(" ", 1)[0] in {"GET", "PUT", "POST", "DELETE"}
+)
+print("components:", by_component.most_common())
+print("levels:", by_level.most_common())
+print("top events:", by_event.most_common(15))
+print("api calls:", api.most_common(15))
+for d in docs[-20:]:
+    if d.get("level") in {"WARNING", "ERROR"}:
+        print(d.get("timestamp"), d.get("component"), d.get("event"), d.get("error", ""))
 PY
+```
+
+To capture verbose logs for a single command or a short reproduction:
+
+```bash
+# one-shot CLI/UI command
+spotify -v ui volume 50
+
+# restart a service with debug logging in the file (or run manually)
+systemctl --user restart spotify-playlist-manager-mpris
+# default file level is INFO; for DEBUG diagnostics run in the foreground:
+spotify-playlist-manager -v mpris --backend auto
 ```
 
 ## JSON `ui` command surface
@@ -232,8 +333,11 @@ Soloist service so its bundled audio driver can open PipeWire on NixOS.
   service in the NixOS config) and pair once from a Spotify app on the same
   LAN. Pairing credentials then persist across restarts.
 - **MPRIS uses Web API instead of Soloist**: check the MPRIS service
-  environment contains `SOLOIST_BINARY`, and the log has
-  `MPRIS backend: soloist (...)` rather than `MPRIS backend: Spotify Web API`.
+  environment contains `SOLOIST_BINARY`, and `spm.log` has
+  `"event": "mpris.backend_selected", "backend": "soloist"` (or run
+  `journalctl --user -u spotify-playlist-manager-mpris -f`) rather than
+  `"backend": "web"`. The `mpris.soloist_probe` DEBUG event explains a failed
+  probe when `-v` is used.
 - **High API request counts**: inspect `spm.log` as shown above; typical
   desktop use should show playlist/search metadata calls and almost no
   `/me/player` calls while Soloist is active.

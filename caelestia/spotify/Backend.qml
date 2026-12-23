@@ -33,6 +33,15 @@ Item {
 
     signal playlistLoaded()
 
+    function _log(message) {
+        console.log("[spm] " + message);
+    }
+
+    function _warn(message, detail) {
+        const text = detail ? String(detail).trim().slice(0, 300) : "";
+        console.warn("[spm] " + message + (text ? ": " + text : ""));
+    }
+
     function clearMessages() {
         root.errorMessage = "";
         root.infoMessage = "";
@@ -45,12 +54,14 @@ Item {
             root.errorMessage = detail
                 ? detail.replace(/^error:\s*/i, "")
                 : "Spotify backend returned no data";
+            root._warn("backend request failed", detail || "no data");
             return null;
         }
         try {
             return JSON.parse(raw);
         } catch (e) {
             root.errorMessage = "Could not parse Spotify backend response";
+            root._warn("could not parse backend response", e);
             return null;
         }
     }
@@ -123,6 +134,7 @@ Item {
         root.errorMessage = detail
             ? detail.replace(/^error:\s*/i, "")
             : "Spotify backend request failed";
+        root._warn("backend command failed", detail || "no error output");
     }
 
     // -- reading ---------------------------------------------------------
@@ -130,6 +142,7 @@ Item {
     function loadPlaylists() {
         if (playlistsProc.running)
             return;
+        root._log("ui playlists");
         root.loadingPlaylists = true;
         root.errorMessage = "";
         playlistsProc.command = [root.command, "ui", "playlists"];
@@ -139,6 +152,7 @@ Item {
     function loadPlaylist(id) {
         if (!id || playlistProc.running)
             return;
+        root._log("ui playlist " + id);
         root.selectedPlaylistId = id;
         root.lastPlaylistId = id;
         root.loadingPlaylist = true;
@@ -158,6 +172,7 @@ Item {
             searchProc.running = false;
             searchProc.requested = "";
         }
+        root._log("ui search " + q);
         root.loadingSearch = true;
         root.errorMessage = "";
         searchProc.requested = q;
@@ -175,12 +190,14 @@ Item {
     function loadRatings() {
         if (ratingsProc.running)
             return;
+        root._log("ui ratings");
         root.loadingRatings = true;
         ratingsProc.command = [root.command, "ui", "ratings", "--limit", "200"];
         ratingsProc.running = true;
     }
 
     function refreshAll() {
+        root._log("refresh all");
         root.loadPlaylists();
         root.loadRatings();
         if (root.selectedPlaylistId)
@@ -202,6 +219,7 @@ Item {
                 args.push("--position", String(position));
             root.lastPlaylistId = playlistId;
         }
+        root._log(`ui play ${ref}${playlistId ? " --playlist " + playlistId : ""}`);
         root.errorMessage = "";
         playProc.command = [root.command, ...args];
         playProc.running = true;
@@ -210,6 +228,7 @@ Item {
     function playPlaylist(id) {
         if (!id)
             return;
+        root._log("ui play-playlist " + id);
         root.lastPlaylistId = id;
         root.errorMessage = "";
         playProc.command = [root.command, "ui", "play-playlist", id];
@@ -220,8 +239,10 @@ Item {
         const level = Math.round(Math.max(0, Math.min(1, Number(value) || 0)) * 100);
         if (volumeProc.running) {
             volumeProc.pending = level;
+            root._log("ui volume queued " + level);
             return;
         }
+        root._log("ui volume " + level);
         root.errorMessage = "";
         volumeProc.command = [root.command, "ui", "volume", String(level)];
         volumeProc.running = true;
@@ -232,6 +253,7 @@ Item {
     function rateTrack(track, score) {
         if (!track || !track.id || root.ratingInFlight)
             return;
+        root._log(`ui rate ${score} for ${track.id}`);
         root.ratingInFlight = true;
         root.errorMessage = "";
         root.infoMessage = "";
@@ -249,6 +271,7 @@ Item {
     function rateCurrent(score) {
         if (root.ratingInFlight)
             return;
+        root._log("ui rate-current " + score);
         root.ratingInFlight = true;
         root.errorMessage = "";
         root.infoMessage = "";
@@ -259,6 +282,7 @@ Item {
     function removeRating(trackId) {
         if (!trackId || root.ratingInFlight)
             return;
+        root._log("ui remove-rating " + trackId);
         root.ratingInFlight = true;
         root.errorMessage = "";
         root.infoMessage = "";
@@ -269,6 +293,7 @@ Item {
     function syncPlaylist(id) {
         if (!id || root.syncInFlight)
             return;
+        root._log("ui sync " + id);
         root.syncInFlight = true;
         root.errorMessage = "";
         root.infoMessage = "";

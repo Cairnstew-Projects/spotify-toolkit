@@ -34,13 +34,17 @@ Usage from CLI::
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
 from .client import PlaylistManager
+from .logging_config import log_event
 from .models import NowPlaying, Track
+
+_VOTES_LOG = logging.getLogger("spotify_playlist_manager.votes")
 
 _DEFAULT_DB_DIR = Path("~/.local/share/spotify-playlist-manager").expanduser()
 _DEFAULT_DB_PATH = _DEFAULT_DB_DIR / "votes.db"
@@ -76,6 +80,12 @@ class VoteStore:
         self._conn = sqlite3.connect(str(self._path))
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._ensure_schema()
+        log_event(
+            _VOTES_LOG,
+            "votes.store_open",
+            level="DEBUG",
+            path=str(self._path),
+        )
 
     def _ensure_schema(self) -> None:
         self._conn.execute("""
@@ -125,6 +135,13 @@ class VoteStore:
             (playlist, track_id, artist, track_name, new_count),
         )
         self._conn.commit()
+        log_event(
+            _VOTES_LOG,
+            "votes.upvote",
+            playlist_id=playlist,
+            track_id=track_id,
+            votes=new_count,
+        )
         return new_count
 
     def top_tracks(self, playlist: str = "", limit: int = 20) -> list[VoteEntry]:
@@ -150,6 +167,12 @@ class VoteStore:
         ]
 
     def close(self) -> None:
+        log_event(
+            _VOTES_LOG,
+            "votes.store_close",
+            level="DEBUG",
+            path=str(self._path),
+        )
         self._conn.close()
 
 
@@ -173,6 +196,14 @@ def apply_votes(
     """
     entries = store.top_tracks(playlist_id, limit=500)
     if not entries:
+        log_event(
+            _VOTES_LOG,
+            "votes.apply",
+            playlist_id=playlist_id,
+            dry_run=dry_run,
+            applicable_count=0,
+            moved_count=0,
+        )
         return []
 
     # Build a map of track_id -> current playlist position
@@ -184,12 +215,29 @@ def apply_votes(
     # Filter to tracks that actually exist in the playlist
     applicable = [e for e in entries if e.track_id in track_positions]
     if not applicable:
+        log_event(
+            _VOTES_LOG,
+            "votes.apply",
+            playlist_id=playlist_id,
+            dry_run=dry_run,
+            applicable_count=0,
+            moved_count=0,
+        )
         return []
 
     results: list[tuple[str, str, int]] = []
+    moved = 0
     if dry_run:
         for e in applicable:
             results.append((e.track_name, e.artist, e.votes))
+        log_event(
+            _VOTES_LOG,
+            "votes.apply",
+            playlist_id=playlist_id,
+            dry_run=True,
+            applicable_count=len(applicable),
+            moved_count=0,
+        )
         return results
 
     # Move tracks to top in vote order (highest first).
@@ -198,6 +246,15 @@ def apply_votes(
     for entry in applicable:
         if track_positions.get(entry.track_id, -1) != 0:
             mgr.move_to_top(playlist_id, entry.track_id)
+            moved += 1
         results.append((entry.track_name, entry.artist, entry.votes))
 
+    log_event(
+        _VOTES_LOG,
+        "votes.apply",
+        playlist_id=playlist_id,
+        dry_run=False,
+        applicable_count=len(applicable),
+        moved_count=moved,
+    )
     return results

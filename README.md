@@ -323,8 +323,19 @@ and its sidebar supports filtering playlists by text/visibility plus sorting by
 last used, name, or track count. The player bar includes a Spotify-specific
 volume sound bar backed by `ui volume` (Soloist local when available, otherwise
 the Web API with a single request per slider release). See
-[docs/desktop-client.md](docs/desktop-client.md) for the full desktop guide and
-request-budget details.
+[docs/desktop-client.md](docs/desktop-client.md) for the full desktop guide,
+logging/event reference, and request-budget details.
+
+### Structured logging
+
+Every CLI/UI command, API request, playback backend, MPRIS poll/control,
+Soloist `ctl` call, rating write, web-app action and service lifecycle writes
+a structured JSON line to
+`$XDG_STATE_HOME/spotify-playlist-manager/logs/spm.log` (rotating, secret
+redaction included). Pass `-v` for DEBUG diagnostics (poll ticks and timings);
+QML errors/actions also appear in the user journal with an `[spm]` prefix. See
+[Logging and reviewing activity](docs/desktop-client.md#logging-and-reviewing-activity)
+for the field reference, event map and review scripts.
 
 ### Spotify Soloist (optional headless client)
 

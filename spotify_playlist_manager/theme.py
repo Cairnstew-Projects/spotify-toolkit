@@ -25,6 +25,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .logging_config import log_event
+
 _THEME_LOG = logging.getLogger("spotify_playlist_manager.theme")
 
 ENV_THEME_FILE = "SPM_THEME_FILE"
@@ -156,16 +158,42 @@ def load_palette(path: str | os.PathLike[str]) -> Palette | None:
     """Read a theme file; return None when missing or unreadable/invalid."""
     try:
         raw = Path(path).expanduser().read_text(encoding="utf-8")
-    except OSError:
+    except OSError as exc:
+        log_event(
+            _THEME_LOG,
+            "theme.unreadable",
+            level="DEBUG",
+            path=str(path),
+            error=str(exc),
+        )
         return None
     try:
         data = json.loads(raw)
     except ValueError:
-        _THEME_LOG.warning("theme file %s is not valid JSON", path)
+        log_event(
+            _THEME_LOG,
+            "theme.invalid_json",
+            level="WARNING",
+            path=str(path),
+        )
         return None
     palette = palette_from_dict(data)
     if palette is None:
-        _THEME_LOG.warning("theme file %s has no usable palette", path)
+        log_event(
+            _THEME_LOG,
+            "theme.no_palette",
+            level="WARNING",
+            path=str(path),
+        )
+    else:
+        log_event(
+            _THEME_LOG,
+            "theme.loaded",
+            level="DEBUG",
+            path=str(path),
+            mode=palette.mode,
+            primary=palette.primary,
+        )
     return palette
 
 
@@ -207,9 +235,24 @@ def resolve_palette(explicit: str | os.PathLike[str] | None = None) -> Palette:
     """Return the resolved palette, or the default dark palette."""
     path = resolve_theme_path(explicit)
     if path is None:
+        log_event(
+            _THEME_LOG,
+            "theme.default",
+            level="DEBUG",
+            reason="no theme file found",
+        )
         return DEFAULT_DARK
     palette = load_palette(path)
-    return palette if palette is not None else DEFAULT_DARK
+    if palette is None:
+        log_event(
+            _THEME_LOG,
+            "theme.default",
+            level="DEBUG",
+            reason="theme file unusable",
+            path=str(path),
+        )
+        return DEFAULT_DARK
+    return palette
 
 
 def theme_css(palette: Palette | None = None) -> str:

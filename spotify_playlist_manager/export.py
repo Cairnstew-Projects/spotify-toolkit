@@ -11,11 +11,15 @@ can be grepped, diffed, or fed into downstream tooling:
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .client import PlaylistManager
+from .logging_config import log_event
+
+_EXPORT_LOG = logging.getLogger("spotify_playlist_manager.export")
 
 
 def export_playlists(manager: PlaylistManager, include_tracks: bool = True) -> list[dict[str, Any]]:
@@ -28,6 +32,11 @@ def export_playlists(manager: PlaylistManager, include_tracks: bool = True) -> l
     This calls :meth:`PlaylistManager.playlists` (one paginated walk) and then
     one paginated track fetch per playlist.
     """
+    log_event(
+        _EXPORT_LOG,
+        "export.start",
+        include_tracks=include_tracks,
+    )
     playlists = manager.playlists()
     exports: list[dict[str, Any]] = []
     for playlist in playlists:
@@ -35,6 +44,21 @@ def export_playlists(manager: PlaylistManager, include_tracks: bool = True) -> l
         if include_tracks:
             data["tracks"] = [track.to_dict() for track in manager.tracks(playlist.id)]
         exports.append(data)
+        log_event(
+            _EXPORT_LOG,
+            "export.playlist",
+            level="DEBUG",
+            playlist_id=playlist.id,
+            track_count=len(data.get("tracks", [])),
+        )
+    total_tracks = sum(len(item.get("tracks", [])) for item in exports)
+    log_event(
+        _EXPORT_LOG,
+        "export.fetched",
+        playlist_count=len(exports),
+        track_count=total_tracks,
+        include_tracks=include_tracks,
+    )
     return exports
 
 
@@ -57,6 +81,12 @@ def write_export(playlists: list[dict[str, Any]], path: str | Path) -> Path:
         "playlists": playlists,
     }
     path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
+    log_event(
+        _EXPORT_LOG,
+        "export.written",
+        path=str(path),
+        playlist_count=len(playlists),
+    )
     return path
 
 
