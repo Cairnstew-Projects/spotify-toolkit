@@ -402,6 +402,7 @@ class UIService:
                 error=str(exc)[:300],
             )
         status = self._shuffle_status(now, plan=plan_after)
+        status["shuffle"] = True
         if status.get("mode") != mode:
             # Soloist may still be reporting the previous shuffle flag just
             # after `ctl shuffle on`; report the mode we just applied.

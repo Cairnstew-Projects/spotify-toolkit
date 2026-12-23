@@ -344,8 +344,11 @@ StyledRect {
     Menu {
         id: shuffleMenu
         attachTo: shuffleButton
+        attachSideX: Menu.Right
+        thisSideX: Menu.Left
         attachSideY: Menu.Top
         thisSideY: Menu.Bottom
+        marginX: Tokens.spacing.small
         marginY: Tokens.spacing.small
         items: root.shuffleMenuItems
         active: root.shuffleMenuItems.find(item => item.value === root.shuffleMode) ?? null
