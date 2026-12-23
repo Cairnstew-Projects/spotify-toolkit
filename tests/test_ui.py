@@ -69,6 +69,9 @@ class FakeManager:
     def play_context(self, device_id, context_uri):
         self.calls.append(("play_context", device_id, context_uri))
 
+    def set_volume(self, device_id, volume_percent):
+        self.calls.append(("set_volume", device_id, volume_percent))
+
     def replace_tracks(self, ref, tracks):
         self.calls.append(("replace_tracks", ref, list(tracks)))
 
@@ -106,6 +109,7 @@ class ReachableSoloist(SoloistDevice):
     def __init__(self) -> None:
         super().__init__()
         self.played: list[str | None] = []
+        self.volumes: list[int] = []
 
     def ctl(self, *args, check=False, timeout=30.0):
         raise AssertionError("not used directly")
@@ -115,6 +119,9 @@ class ReachableSoloist(SoloistDevice):
 
     def play(self, uri=None, *, check=True):
         self.played.append(uri)
+
+    def set_volume(self, volume, *, check=True):
+        self.volumes.append(int(volume))
 
 
 def _service(tmp_path, manager=None, **kwargs):
@@ -294,6 +301,37 @@ def test_play_track_falls_back_to_web_api(tmp_path):
         2,
         "dev-soloist",
     ) in manager.calls
+
+
+def test_set_volume_uses_soloist_and_clamps(tmp_path):
+    manager = FakeManager()
+    soloist = ReachableSoloist()
+    service = _service(tmp_path, manager=manager, soloist_device=soloist)
+    assert service.set_volume(42) == {
+        "volume": 42,
+        "backend": "soloist",
+        "device_id": None,
+    }
+    assert service.set_volume(120)["volume"] == 100
+    assert service.set_volume(-5)["volume"] == 0
+    assert soloist.volumes == [42, 100, 0]
+    assert manager.calls == []
+
+
+def test_set_volume_falls_back_to_web_api_device(tmp_path):
+    manager = FakeManager()
+    service = _service(
+        tmp_path,
+        manager=manager,
+        soloist_device=UnreachableSoloist(),  # type: ignore[arg-type]
+    )
+    result = service.set_volume(55)
+    assert result == {
+        "volume": 55,
+        "backend": "web",
+        "device_id": "dev-soloist",
+    }
+    assert ("set_volume", "dev-soloist", 55) in manager.calls
 
 
 def test_play_playlist_context_uri(tmp_path):

@@ -204,6 +204,13 @@ StyledRect {
                         font: Tokens.font.label.small
                     }
                 }
+
+                SoundBar {
+                    Layout.fillWidth: true
+                    Layout.topMargin: Tokens.spacing.extraSmall
+                    backend: root.backend
+                    active: root.active
+                }
             }
         }
 

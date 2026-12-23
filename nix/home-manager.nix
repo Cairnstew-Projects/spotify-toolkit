@@ -186,7 +186,11 @@ in
       interval = lib.mkOption {
         type = types.number;
         default = 1.0;
-        description = "Seconds between backend polls.";
+        description = ''
+          Seconds between backend polls. Local Soloist polling uses this
+          interval; the Web API fallback is clamped to at least 10s while
+          playback is active and 60s while stopped to avoid hammering the API.
+        '';
       };
 
       identity = lib.mkOption {
@@ -211,6 +215,8 @@ in
           spotify-playlist-manager = cfg.package;
           envFile = cfg.envFile;
           cachePath = cfg.cachePath;
+          soloistBinary = cfg.soloist.binary;
+          soloistDataDir = cfg.soloist.dataDir;
         };
         defaultText = lib.literalExpression "spotify-client wrapper around cfg.package";
         description = "Custom `spotify` client wrapper package.";
@@ -301,6 +307,13 @@ in
         lib.optionals (cfg.web.themeFile != null) [ "SPM_THEME_FILE=${cfg.web.themeFile}" ]
         ++ lib.optionals (cfg.cachePath != null) [ "SPOTIFY_CACHE_PATH=${cfg.cachePath}" ];
 
+      mprisEnvironment =
+        lib.optional (cfg.cachePath != null) "SPOTIFY_CACHE_PATH=${cfg.cachePath}"
+        ++ lib.optionals (cfg.soloist.enable && cfg.soloist.binary != null) [
+          "SOLOIST_BINARY=${cfg.soloist.binary}"
+          "SOLOIST_DATA_DIR=${cfg.soloist.dataDir}"
+        ];
+
       desktopExec =
         if cfg.web.enable then
           "${cfg.customClient.package}/bin/spotify open http://${webHost}:${toString cfg.web.port}/"
@@ -336,9 +349,15 @@ in
       home.packages = [ cfg.package ]
         ++ lib.optional cfg.customClient.enable cfg.customClient.package;
 
-      home.sessionVariables = lib.mkIf (cfg.web.themeFile != null) {
-        SPM_THEME_FILE = cfg.web.themeFile;
-      };
+      home.sessionVariables = lib.mkMerge [
+        (lib.mkIf (cfg.web.themeFile != null) {
+          SPM_THEME_FILE = cfg.web.themeFile;
+        })
+        (lib.mkIf (cfg.soloist.enable && cfg.soloist.binary != null) {
+          SOLOIST_BINARY = cfg.soloist.binary;
+          SOLOIST_DATA_DIR = cfg.soloist.dataDir;
+        })
+      ];
 
       xdg.dataFile = lib.mkIf (cfg.customClient.enable && cfg.customClient.desktopEntry.enable) {
         "applications/${cfg.customClient.desktopEntry.fileName}" = {
@@ -393,8 +412,8 @@ in
           RestartSec = 5;
         } // lib.optionalAttrs (cfg.envFile != null) {
           EnvironmentFile = [ cfg.envFile ];
-        } // lib.optionalAttrs (cfg.cachePath != null) {
-          Environment = [ "SPOTIFY_CACHE_PATH=${cfg.cachePath}" ];
+        } // lib.optionalAttrs (mprisEnvironment != [ ]) {
+          Environment = mprisEnvironment;
         };
         Install.WantedBy = [ "default.target" ];
       };

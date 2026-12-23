@@ -11,6 +11,7 @@ Every command writes one JSON document to stdout::
     spotify-playlist-manager ui search "instant crush" --limit 20
     spotify-playlist-manager ui play <track-uri> [--playlist <ref> --position N]
     spotify-playlist-manager ui play-playlist <ref>
+    spotify-playlist-manager ui volume <0-100>
     spotify-playlist-manager ui rate 8 --track-json '{"id": ...}'
     spotify-playlist-manager ui rate-current 9
     spotify-playlist-manager ui ratings --limit 100
@@ -298,6 +299,20 @@ class UIService:
             "device_id": device_id,
         }
 
+    def set_volume(self, percent: int) -> dict[str, Any]:
+        """Set Spotify playback volume (0-100) on the active backend."""
+        level = max(0, min(100, int(percent)))
+        backend = self.playback_backend()
+        device_id: str | None = None
+        if isinstance(backend, SoloistBackend):
+            backend.set_volume(level)
+            used = "soloist"
+        else:
+            device_id = self._web_device_id()
+            self.manager.set_volume(device_id, level)
+            used = "web"
+        return {"volume": level, "backend": used, "device_id": device_id}
+
     # -- rating -----------------------------------------------------------
     def rate(
         self,
@@ -411,6 +426,10 @@ def add_parser(subparsers: Any) -> Any:
     p.add_argument("playlist", help="playlist URL, URI, or id")
     p.set_defaults(func=cmd_ui, needs_manager=False)
 
+    p = ui.add_parser("volume", help="set Spotify playback volume 0-100")
+    p.add_argument("volume", type=int, help="volume percent (clamped to 0-100)")
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
     p = ui.add_parser("rate", help="rate a track 1-10")
     p.add_argument("score", type=int)
     p.add_argument(
@@ -497,6 +516,8 @@ def cmd_ui(mgr: PlaylistManager | None, args: Any) -> None:
         )
     elif action == "play-playlist":
         payload = service.play_playlist(args.playlist)
+    elif action == "volume":
+        payload = service.set_volume(args.volume)
     elif action == "rate":
         payload = service.rate(args.score, track=_track_from_args(args))
     elif action == "rate-current":

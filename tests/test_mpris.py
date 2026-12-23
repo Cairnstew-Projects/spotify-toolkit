@@ -8,6 +8,9 @@ import pytest
 
 from spotify_playlist_manager.mpris import (
     NO_TRACK_ID,
+    WEB_API_IDLE_POLL_INTERVAL,
+    WEB_API_POLL_INTERVAL_FLOOR,
+    MprisBridge,
     MprisController,
     MprisState,
     SoloistBackend,
@@ -218,6 +221,20 @@ def test_choose_backend_auto_soloist_vs_web(monkeypatch: pytest.MonkeyPatch) -> 
 
     with pytest.raises(mpris_mod.MprisError):
         choose_backend("bogus")
+
+
+def test_bridge_poll_interval_clamps_web_api_and_honors_soloist():
+    web_bridge = MprisBridge(MprisController(WebApiBackend(MagicMock())), interval=1.0)
+    assert web_bridge.poll_interval("Playing") == WEB_API_POLL_INTERVAL_FLOOR
+    assert web_bridge.poll_interval("Paused") == WEB_API_POLL_INTERVAL_FLOOR
+    assert web_bridge.poll_interval("Stopped") == WEB_API_IDLE_POLL_INTERVAL
+    assert web_bridge.poll_interval("Stopped") > WEB_API_POLL_INTERVAL_FLOOR
+
+    soloist_bridge = MprisBridge(
+        MprisController(SoloistBackend(MagicMock())), interval=1.0
+    )
+    assert soloist_bridge.poll_interval("Playing") == 1.0
+    assert soloist_bridge.poll_interval("Stopped") == 1.0
 
 
 def test_soloist_and_web_backends_delegate() -> None:

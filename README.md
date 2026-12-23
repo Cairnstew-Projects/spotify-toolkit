@@ -292,12 +292,17 @@ desktop shells that want to drive the manager without a web server. Each
 command prints one JSON document to stdout; tracks include their current
 rating (`rating`, `rating_count`, `rating_text`) and artwork URL:
 
+The same commands are documented in [docs/desktop-client.md](docs/desktop-client.md),
+including the Caelestia playlist filters, last used playlist, Spotify volume
+sound bar, and the API request guardrails.
+
 ```bash
 spotify-playlist-manager ui playlists
 spotify-playlist-manager ui playlist <playlist>
 spotify-playlist-manager ui search "instant crush" --limit 20
 spotify-playlist-manager ui play <track-uri> [--playlist <playlist> --position N]
 spotify-playlist-manager ui play-playlist <playlist>
+spotify-playlist-manager ui volume <0-100>
 spotify-playlist-manager ui rate 8 --track-json '{"id":"...","name":"..."}'
 spotify-playlist-manager ui rate-current 9
 spotify-playlist-manager ui ratings --limit 100
@@ -315,7 +320,11 @@ as the web app and CLI.
 starting playlist playback, or playing a track with `--playlist` updates it.
 The Caelestia dashboard tab uses it to open the last used playlist by default,
 and its sidebar supports filtering playlists by text/visibility plus sorting by
-last used, name, or track count.
+last used, name, or track count. The player bar includes a Spotify-specific
+volume sound bar backed by `ui volume` (Soloist local when available, otherwise
+the Web API with a single request per slider release). See
+[docs/desktop-client.md](docs/desktop-client.md) for the full desktop guide and
+request-budget details.
 
 ### Spotify Soloist (optional headless client)
 
@@ -549,12 +558,16 @@ spotify_playlist_manager/
     webapp.py    # NiceGUI song-rating web app
     theme.py     # Caelestia/flat palette parsing + web CSS generation
     mpris.py     # MPRIS D-Bus bridge (Soloist / Web API backends)
+    ui.py        # JSON desktop-UI command surface
+    ui_state.py  # persisted last-used-playlist UI state
     logging_config.py  # structured JSON logging with redaction
     rate_limit.py      # 429/retry pacing guard (in-memory or shared file state)
     stream.py    # ConnectDevice (librespot) + Web-API playback control
     soloist.py   # Spotify Soloist daemon/ctl wrapper + state conversion
     utils.py     # reference parsing + batching
     errors.py    # exception hierarchy
+caelestia/       # Caelestia dashboard tab QML assets + shell patch helper
+docs/            # desktop client guide + API budget documentation
 tests/           # no-network unit tests
 cli.py           # small launcher -> spotify_playlist_manager.cli
 examples/        # runnable feature tour + in-memory fake Spotify client

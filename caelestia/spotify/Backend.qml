@@ -216,6 +216,17 @@ Item {
         playProc.running = true;
     }
 
+    function setVolume(value) {
+        const level = Math.round(Math.max(0, Math.min(1, Number(value) || 0)) * 100);
+        if (volumeProc.running) {
+            volumeProc.pending = level;
+            return;
+        }
+        root.errorMessage = "";
+        volumeProc.command = [root.command, "ui", "volume", String(level)];
+        volumeProc.running = true;
+    }
+
     // -- rating ----------------------------------------------------------
 
     function rateTrack(track, score) {
@@ -377,6 +388,26 @@ Item {
         onExited: code => {
             if (code !== 0)
                 root._setErrorFrom(playErr.text);
+        }
+    }
+
+    Process {
+        id: volumeProc
+
+        property int pending: -1
+
+        stderr: StdioCollector {
+            id: volumeErr
+        }
+        onExited: code => {
+            if (code !== 0)
+                root._setErrorFrom(volumeErr.text);
+            if (volumeProc.pending >= 0) {
+                const next = volumeProc.pending;
+                volumeProc.pending = -1;
+                volumeProc.command = [root.command, "ui", "volume", String(next)];
+                volumeProc.running = true;
+            }
         }
     }
 

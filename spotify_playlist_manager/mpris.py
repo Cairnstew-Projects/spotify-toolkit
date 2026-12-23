@@ -34,6 +34,12 @@ DEFAULT_IDENTITY = "Spotify"
 DEFAULT_DESKTOP_ENTRY = "spotify-playlist-manager"
 NO_TRACK_ID = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
 
+# The Web API fallback is not a local daemon: polling /me/player every second
+# is ~86k requests/day and burns the personal quota. Keep fallback polling
+# gentle while Soloist (local ctl, no API quota) stays at the requested rate.
+WEB_API_POLL_INTERVAL_FLOOR = 10.0
+WEB_API_IDLE_POLL_INTERVAL = 60.0
+
 _SAFE_TRACK_CHARS = re.compile(r"[^A-Za-z0-9_]")
 
 
@@ -144,6 +150,9 @@ class PlaybackBackend(Protocol):
 class SoloistBackend:
     """Backend that talks to a local Spotify Soloist daemon via ``ctl``."""
 
+    poll_interval_floor = 0.0
+    idle_poll_interval = 0.0
+
     def __init__(self, device: SoloistDevice):
         self.device = device
 
@@ -177,6 +186,9 @@ class SoloistBackend:
 
 class WebApiBackend:
     """Backend that drives the account's active Spotify Connect device."""
+
+    poll_interval_floor = WEB_API_POLL_INTERVAL_FLOOR
+    idle_poll_interval = WEB_API_IDLE_POLL_INTERVAL
 
     def __init__(self, manager: Any):
         self.manager = manager
@@ -571,6 +583,21 @@ class MprisBridge:
         self.bus_name = bus_name
         self.interval = max(0.1, float(interval))
 
+    def poll_interval(self, playback_status: str = "Stopped") -> float:
+        """Return the poll delay for *playback_status* on this backend.
+
+        Local Soloist polls honour the configured interval; the Web API
+        fallback is clamped to a gentle active/idle cadence so a forgotten
+        MPRIS bridge cannot spray /me/player requests.
+        """
+        backend = self.controller.backend
+        floor = float(getattr(backend, "poll_interval_floor", 0.0) or 0.0)
+        delay = max(self.interval, floor, 0.1)
+        if playback_status == "Stopped":
+            idle = float(getattr(backend, "idle_poll_interval", 0.0) or 0.0)
+            delay = max(delay, idle)
+        return delay
+
     async def run(self) -> None:
         try:
             from dbus_next.aio import MessageBus
@@ -624,9 +651,18 @@ class MprisBridge:
             except (NotImplementedError, RuntimeError):
                 pass
 
+        first_poll = True
+
         async def poll() -> None:
+            nonlocal first_poll
             while not stop_event.is_set():
-                await asyncio.sleep(self.interval)
+                delay = self.poll_interval(self.controller.state.playback_status)
+                if first_poll:
+                    # Probe quickly once so external playback appears promptly,
+                    # then settle into the backend-specific cadence.
+                    delay = self.interval
+                    first_poll = False
+                await asyncio.sleep(delay)
                 changed = await asyncio.to_thread(self.controller.refresh)
                 await sync_name()
                 if changed:

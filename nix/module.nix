@@ -197,6 +197,12 @@ in
           inherit lib pkgs;
           spotify-playlist-manager = cfg.package;
           envFile = cfg.envFile;
+          soloistBinary = cfg.soloist.binary;
+          soloistDataDir =
+            if cfg.soloist.enable && cfg.soloist.binary != null
+              && !(lib.hasInfix "%" cfg.soloist.dataDir)
+            then cfg.soloist.dataDir
+            else null;
         };
         defaultText = "spotify-client wrapper around cfg.package";
         description = "Custom client package to install on PATH.";
@@ -211,7 +217,10 @@ in
 
     environment.sessionVariables = lib.optionalAttrs
       (cfg.soloist.enable && cfg.soloist.binary != null)
-      { SOLOIST_BINARY = toString cfg.soloist.binary; };
+      ({ SOLOIST_BINARY = toString cfg.soloist.binary; }
+        // lib.optionalAttrs (!(lib.hasInfix "%" cfg.soloist.dataDir)) {
+          SOLOIST_DATA_DIR = cfg.soloist.dataDir;
+        });
 
     # Write a credentials file if individual options are provided.
     # The file is mode 0600 and owned by root, loadable by systemd.

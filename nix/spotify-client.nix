@@ -3,12 +3,16 @@
 # The Soloist binary itself is intentionally NOT vendored or fetched here:
 # Spotify asks users to download official builds themselves and not
 # redistribute them. Put `soloist` on PATH or set SOLOIST_BINARY.
-{ lib, pkgs, spotify-playlist-manager, envFile ? null, cachePath ? null }:
+{ lib, pkgs, spotify-playlist-manager, envFile ? null, cachePath ? null, soloistBinary ? null, soloistDataDir ? null }:
 
 let
   envPreamble = lib.concatStringsSep "\n" (
     lib.optional (cachePath != null)
       "export SPOTIFY_CACHE_PATH=${lib.escapeShellArg cachePath}"
+    ++ lib.optional (soloistBinary != null)
+      "export SOLOIST_BINARY=${lib.escapeShellArg (toString soloistBinary)}"
+    ++ lib.optional (soloistDataDir != null)
+      "export SOLOIST_DATA_DIR=${lib.escapeShellArg soloistDataDir}"
     ++ lib.optional (envFile != null) ''
       if [ -r ${lib.escapeShellArg envFile} ]; then
         set -a
