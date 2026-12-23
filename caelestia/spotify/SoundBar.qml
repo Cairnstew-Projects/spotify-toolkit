@@ -43,7 +43,7 @@ RowLayout {
         const level = Math.max(0, Math.min(1, Number(value) || 0));
         root.pendingVolume = level;
         root.pending = true;
-        root.volumeSettle.restart();
+        volumeSettle.restart();
         root.backend.setVolume(level);
     }
 

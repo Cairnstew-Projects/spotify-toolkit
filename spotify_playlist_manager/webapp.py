@@ -28,7 +28,7 @@ import spotipy
 
 from .client import PlaylistManager
 from .live import current_playlist
-from .logging_config import log_event
+from .logging_config import default_log_path, log_event, setup_logging
 from .models import NowPlaying, Playlist, Track
 from .rate_limit import RateLimitGuard, retry_after_seconds
 from .ratings import RatingStore, apply_ratings, format_rating
@@ -270,7 +270,21 @@ def build_page(
     theme_file: str | None = None,
 ):
     """Register the NiceGUI page (imports NiceGUI lazily)."""
-    from nicegui import run, ui
+    from nicegui import context, run, ui
+
+    def capture_client():
+        """Grab the current NiceGUI client before an awaited operation."""
+        try:
+            return context.client
+        except RuntimeError:
+            return None
+
+    def notify(client, message: str, **kwargs) -> None:
+        """Notify *client* even if the originating element was refreshed away."""
+        if client is None or client.is_deleted:
+            return
+        with client:
+            ui.notify(message, **kwargs)
 
     @ui.page("/")
     def index() -> None:
@@ -353,11 +367,12 @@ def build_page(
             playlist: Playlist | None = None,
             position: int | None = None,
         ) -> None:
+            client = capture_client()
             state["last_activity"] = time.monotonic()
             state["selected_track"] = track
             state["manual_selection"] = True
             if not track.uri:
-                ui.notify("Track has no Spotify URI to play", type="warning")
+                notify(client, "Track has no Spotify URI to play", type="warning")
                 rating_panel.refresh()
                 playlist_panel.refresh()
                 return
@@ -394,7 +409,8 @@ def build_page(
                     error_type=type(exc).__name__,
                     error=describe_error(exc),
                 )
-                ui.notify(
+                notify(
+                    client,
                     f"Could not play {track.name}: {describe_error(exc)}",
                     type="negative",
                 )
@@ -408,7 +424,8 @@ def build_page(
                 playlist_id=playlist.id if playlist is not None else None,
                 device_id=device_id,
             )
-            ui.notify(
+            notify(
+                client,
                 f"Playing {track.name} in "
                 f"{playlist.name if playlist else 'active context'}",
                 type="positive",
@@ -464,6 +481,7 @@ def build_page(
                     ui.label("Not rated yet").classes("text-sm text-slate-400")
 
                 def save_rating(score: int, song: Track = track) -> None:
+                    client = capture_client()
                     metadata = build_rating_metadata(
                         state["snapshot"],
                         track_history=state["track_history"],
@@ -487,7 +505,7 @@ def build_page(
                             error_type=type(exc).__name__,
                             error=str(exc),
                         )
-                        ui.notify(f"Could not save rating: {exc}", type="negative")
+                        notify(client, f"Could not save rating: {exc}", type="negative")
                         return
                     log_event(
                         _WEBAPP_LOG,
@@ -497,7 +515,8 @@ def build_page(
                         average=saved.rating,
                         count=saved.count,
                     )
-                    ui.notify(
+                    notify(
+                        client,
                         f"Rated {saved.name} {score}/10 → global "
                         f"{format_rating(saved.rating)}/10 "
                         f"({saved.count} rating{'s' if saved.count != 1 else ''})",
@@ -521,9 +540,10 @@ def build_page(
                             )
 
         async def sync_playlist() -> None:
+            client = capture_client()
             playlist = state["snapshot"].playlist
             if playlist is None:
-                ui.notify("No playlist to sync.", type="warning")
+                notify(client, "No playlist to sync.", type="warning")
                 return
             log_event(
                 _WEBAPP_LOG,
@@ -544,7 +564,11 @@ def build_page(
                     error_type=type(exc).__name__,
                     error=describe_error(exc),
                 )
-                ui.notify(f"Sync failed: {describe_error(exc)}", type="negative")
+                notify(
+                    client,
+                    f"Sync failed: {describe_error(exc)}",
+                    type="negative",
+                )
                 return
             if result is None:
                 return
@@ -557,15 +581,24 @@ def build_page(
                 unrated_count=result.unrated_count,
             )
             if result.changed:
-                ui.notify(
+                notify(
+                    client,
                     f"Synced {playlist.name}: {result.rated_count} rated "
                     f"first, {result.unrated_count} unrated below.",
                     type="positive",
                 )
             elif result.rated_count == 0:
-                ui.notify("No rated tracks in this playlist yet.", type="info")
+                notify(
+                    client,
+                    "No rated tracks in this playlist yet.",
+                    type="info",
+                )
             else:
-                ui.notify("Playlist is already ordered by rating.", type="info")
+                notify(
+                    client,
+                    "Playlist is already ordered by rating.",
+                    type="info",
+                )
             await refresh(force_playlist=True)
 
         @ui.refreshable
@@ -655,6 +688,7 @@ def build_page(
                             )
 
         def remove_rating(track_id: str) -> None:
+            client = capture_client()
             removed = store.remove(track_id)
             log_event(
                 _WEBAPP_LOG,
@@ -662,7 +696,7 @@ def build_page(
                 track_id=track_id,
                 removed=removed,
             )
-            ui.notify("Rating removed", type="info")
+            notify(client, "Rating removed", type="info")
             rating_panel.refresh()
             playlist_panel.refresh()
             ratings_panel.refresh()
@@ -977,6 +1011,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    setup_logging(
+        level="WARNING",
+        log_file=str(default_log_path()),
+        file_level="INFO",
+        console=True,
+    )
     manager = PlaylistManager.from_env()
     store = RatingStore(path=args.db)
     run_webapp(

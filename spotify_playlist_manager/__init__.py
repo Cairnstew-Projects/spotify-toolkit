@@ -62,12 +62,14 @@ from .theme import (
 )
 from .ui import UIService
 from .mpris import (
+    AutoBackend,
     MprisBridge,
     MprisController,
     MprisError,
     SoloistBackend,
     WebApiBackend,
     choose_backend,
+    choose_mpris_backend,
     run_mpris,
 )
 
@@ -98,12 +100,14 @@ __all__ = [
     "load_palette",
     "resolve_palette",
     "theme_css",
+    "AutoBackend",
     "MprisBridge",
     "MprisController",
     "MprisError",
     "SoloistBackend",
     "WebApiBackend",
     "choose_backend",
+    "choose_mpris_backend",
     "run_mpris",
     "UIService",
     "SoloistDevice",

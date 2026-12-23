@@ -363,6 +363,11 @@ def _xdg_state_dir() -> Path:
     return Path(base) / "spotify-playlist-manager" / "logs"
 
 
+def default_log_path() -> Path:
+    """Return the default structured JSON log file path."""
+    return _xdg_state_dir() / "spm.log"
+
+
 def _ensure_log_dir(path: Path) -> None:
     """Create the parent directory with restricted permissions."""
     path.parent.mkdir(parents=True, exist_ok=True)

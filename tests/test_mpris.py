@@ -10,13 +10,16 @@ from spotify_playlist_manager.mpris import (
     NO_TRACK_ID,
     WEB_API_IDLE_POLL_INTERVAL,
     WEB_API_POLL_INTERVAL_FLOOR,
+    AutoBackend,
     MprisBridge,
     MprisController,
+    MprisError,
     MprisState,
     SoloistBackend,
     WebApiBackend,
     build_metadata,
     choose_backend,
+    choose_mpris_backend,
     loop_status_from_repeat,
     repeat_from_loop_status,
     state_from_now_playing,
@@ -221,6 +224,114 @@ def test_choose_backend_auto_soloist_vs_web(monkeypatch: pytest.MonkeyPatch) -> 
 
     with pytest.raises(mpris_mod.MprisError):
         choose_backend("bogus")
+
+
+def test_auto_backend_upgrades_web_fallback_to_soloist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from spotify_playlist_manager import mpris as mpris_mod
+
+    device = MagicMock()
+    device.data_path = "/tmp/soloist"
+    device.name = "Spm-Soloist"
+    device.now_playing.return_value = _now()
+    manager = MagicMock()
+    manager.now_playing.return_value = None
+
+    reachable = {"value": False}
+    probes: list[object] = []
+
+    def fake_reachable(probe_device: object) -> bool:
+        probes.append(probe_device)
+        return bool(reachable["value"])
+
+    monkeypatch.setattr(mpris_mod, "soloist_reachable", fake_reachable)
+    now = [100.0]
+    backend = AutoBackend(
+        device,
+        manager_factory=lambda: manager,
+        reprobe_interval=5.0,
+        clock=lambda: now[0],
+    )
+    assert isinstance(backend.active_backend, WebApiBackend)
+    assert backend.backend_name == "WebApiBackend"
+    assert backend.poll_interval_floor == WEB_API_POLL_INTERVAL_FLOOR
+    assert backend.idle_poll_interval == WEB_API_IDLE_POLL_INTERVAL
+    assert len(probes) == 1  # initial auto selection probe
+
+    # Inside the reprobe interval: no extra Soloist probe.
+    assert backend.now_playing() is None
+    assert manager.now_playing.call_count == 1
+    assert len(probes) == 1
+
+    # Once Soloist answers, the same controller backend switches over.
+    reachable["value"] = True
+    now[0] = 106.0
+    result = backend.now_playing()
+    assert result is not None
+    assert result.track.id == "4uLU6hMCjMI75M1A2tKUQC"
+    assert isinstance(backend.active_backend, SoloistBackend)
+    assert backend.backend_name == "SoloistBackend"
+    assert backend.poll_interval_floor == 0.0
+    assert backend.idle_poll_interval == 0.0
+    assert len(probes) == 2
+    assert manager.now_playing.call_count == 1
+    device.now_playing.assert_called_once_with()
+
+
+def test_auto_backend_control_probes_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from spotify_playlist_manager import mpris as mpris_mod
+
+    device = MagicMock()
+    device.data_path = "/tmp/soloist"
+    manager = MagicMock()
+    reachable = {"value": False}
+    monkeypatch.setattr(
+        mpris_mod, "soloist_reachable", lambda _dev: bool(reachable["value"])
+    )
+    backend = AutoBackend(
+        device,
+        manager_factory=lambda: manager,
+        reprobe_interval=999.0,
+        clock=lambda: 100.0,
+    )
+    assert isinstance(backend.active_backend, WebApiBackend)
+
+    reachable["value"] = True
+    backend.pause()
+    assert isinstance(backend.active_backend, SoloistBackend)
+    device.pause.assert_called_once_with()
+    manager.client.pause_playback.assert_not_called()
+
+
+def test_choose_mpris_backend_auto_wraps_and_explicit_is_fixed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from spotify_playlist_manager import mpris as mpris_mod
+
+    device = MagicMock()
+    device.data_path = "/tmp/soloist"
+    monkeypatch.setattr(mpris_mod, "soloist_reachable", lambda _dev: False)
+    manager = MagicMock()
+
+    auto = choose_mpris_backend(
+        "auto", soloist_device=device, manager_factory=lambda: manager
+    )
+    assert isinstance(auto, AutoBackend)
+    assert isinstance(auto.active_backend, WebApiBackend)
+
+    web = choose_mpris_backend(
+        "web", soloist_device=device, manager_factory=lambda: manager
+    )
+    assert isinstance(web, WebApiBackend)
+
+    soloist = choose_mpris_backend("soloist", soloist_device=device)
+    assert isinstance(soloist, SoloistBackend)
+
+    with pytest.raises(MprisError):
+        choose_mpris_backend("bogus", soloist_device=device)
 
 
 def test_bridge_poll_interval_clamps_web_api_and_honors_soloist():

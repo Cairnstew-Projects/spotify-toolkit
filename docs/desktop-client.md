@@ -82,6 +82,10 @@ controls. It only changes **Spotify playback volume**, not the system sink.
 `--backend auto` (default) probes Soloist first. When Soloist is reachable,
 playback controls (`play`, `play-playlist`, `play`, `pause`, `next`, `prev`,
 `seek`, `volume`, `shuffle`, `repeat`, `now`) are local `soloist ctl` calls.
+The long-lived MPRIS bridge keeps re-probing local Soloist every 5 s (and
+before controls) while it is on the Web API fallback, switching to Soloist as
+soon as the daemon answers; the poll cadence drops from the Web API floor back
+to the configured 1 s interval automatically.
 
 The Web API is only used for metadata (playlists, tracks, search) and as a
 playback fallback when Soloist is not reachable. Ensure Soloist is discoverable
@@ -149,9 +153,9 @@ masked by the redaction filter before any handler sees them.
 - `--log-file PATH` overrides the file; `--no-log-file` disables file logging
   entirely.
 - Long-running services (`spotify-playlist-manager-mpris`,
-  `spotify-playlist-manager-web`, `spotify-soloist`) are launched through the
-  CLI and share the same log file. QML actions/errors go to the systemd user
-  journal with an `[spm]` prefix.
+  `spotify-playlist-manager-web`, `spotify-soloist`) and direct
+  `python -m spotify_playlist_manager.webapp` launches share the same log file.
+  QML actions/errors go to the systemd user journal with an `[spm]` prefix.
 
 ### Structured JSON fields
 
@@ -177,7 +181,7 @@ Every line is one JSON object:
 |---|---|
 | `cli` | `cli.command_start`, `cli.command_finish`, `cli.command_exit`, error event `error: ...` |
 | `ui` | `ui.command_start` / `ui.command_finish` (`action`, `ui_args`, `result`, `duration_ms`), `ui.playlist_loaded`, `ui.search`, `ui.play_track`, `ui.play_playlist`, `ui.volume_set`, `ui.rating_saved`, `ui.rating_removed`, `ui.sync`, `ui.backend_resolved` |
-| `mpris` | `mpris.backend_selected`, `mpris.soloist_probe`, `mpris.bridge_starting`, `mpris.dbus_connected`, `mpris.name_acquired` / `mpris.name_released`, `mpris.state_changed`, `mpris.control`, `mpris.control_failed`, `mpris.refresh_failed` / `mpris.refresh_recovered`, `mpris.bridge_stopped` |
+| `mpris` | `mpris.backend_selected`, `mpris.backend_switched` (runtime auto Web → Soloist upgrade), `mpris.soloist_probe`, `mpris.bridge_starting`, `mpris.dbus_connected`, `mpris.name_acquired` / `mpris.name_released`, `mpris.state_changed`, `mpris.control`, `mpris.control_failed`, `mpris.refresh_failed` / `mpris.refresh_recovered`, `mpris.bridge_stopped` |
 | `soloist` | `soloist.start` / `soloist.started`, `soloist.ready`, `soloist.exited`, `soloist.stop`, `soloist.ctl` (controls at INFO; `now`/`status` at DEBUG), `soloist.ctl_failed`, `soloist.setup_api_key` |
 | `api` / `user` | every Web API call (`GET ...`) and user mutation/playback control (`playback.*`, `playlist.*`, `tracks.*`) |
 | `ui_state` | `ui_state.loaded`, `ui_state.last_playlist_set`, `ui_state.saved`, load/save warnings |
@@ -336,8 +340,10 @@ Soloist service so its bundled audio driver can open PipeWire on NixOS.
   environment contains `SOLOIST_BINARY`, and `spm.log` has
   `"event": "mpris.backend_selected", "backend": "soloist"` (or run
   `journalctl --user -u spotify-playlist-manager-mpris -f`) rather than
-  `"backend": "web"`. The `mpris.soloist_probe` DEBUG event explains a failed
-  probe when `-v` is used.
+  `"backend": "web"`. With `backend = "auto"` a startup probe that loses the
+  race with Soloist logs `"backend": "web"` once and then switches at runtime
+  with `mpris.backend_switched` (local probes every ~5 s) instead of staying on
+  `/me/player`; use `-v` for `mpris.soloist_probe` details if it never switches.
 - **High API request counts**: inspect `spm.log` as shown above; typical
   desktop use should show playlist/search metadata calls and almost no
   `/me/player` calls while Soloist is active.

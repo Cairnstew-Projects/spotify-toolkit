@@ -200,8 +200,12 @@ def test_main_wires_cli_arguments(monkeypatch, tmp_path) -> None:
 
     fake_manager = MagicMock()
     called = {}
+    logging_calls = []
     monkeypatch.setattr(
         webapp.PlaylistManager, "from_env", classmethod(lambda cls: fake_manager)
+    )
+    monkeypatch.setattr(
+        webapp, "setup_logging", lambda **kwargs: logging_calls.append(kwargs)
     )
 
     def fake_run(manager, store, **kwargs):
@@ -230,3 +234,11 @@ def test_main_wires_cli_arguments(monkeypatch, tmp_path) -> None:
     assert called["kwargs"]["port"] == 9000
     assert called["kwargs"]["idle_timeout"] == 45.0
     assert called["kwargs"]["show"] is False
+    assert logging_calls == [
+        {
+            "level": "WARNING",
+            "log_file": str(webapp.default_log_path()),
+            "file_level": "INFO",
+            "console": True,
+        }
+    ]

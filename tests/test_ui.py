@@ -127,6 +127,8 @@ class ReachableSoloist(SoloistDevice):
 def _service(tmp_path, manager=None, **kwargs):
     store = kwargs.pop("store", None) or RatingStore(path=tmp_path / "ratings.json")
     kwargs.setdefault("state_path", tmp_path / "ui-state.json")
+    # Keep tests independent of a real Soloist binary/daemon on the host.
+    kwargs.setdefault("soloist_device", UnreachableSoloist())
     return UIService(
         manager=manager or FakeManager(),
         store=store,

@@ -40,6 +40,9 @@ NO_TRACK_ID = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
 # gentle while Soloist (local ctl, no API quota) stays at the requested rate.
 WEB_API_POLL_INTERVAL_FLOOR = 10.0
 WEB_API_IDLE_POLL_INTERVAL = 60.0
+# How often the auto backend re-probes local Soloist while on the Web API
+# fallback (local `soloist ctl` calls, no Web API quota).
+AUTO_REPROBE_INTERVAL = 5.0
 
 _SAFE_TRACK_CHARS = re.compile(r"[^A-Za-z0-9_]")
 
@@ -327,6 +330,143 @@ def choose_backend(
     return WebApiBackend(manager_factory())
 
 
+def backend_name(backend: Any) -> str:
+    """Human-facing class name of a (possibly dynamic) playback backend."""
+    return str(getattr(backend, "backend_name", type(backend).__name__))
+
+
+class AutoBackend:
+    """Auto-selected playback backend that can upgrade from Web API to Soloist.
+
+    ``choose_backend("auto")`` probes Soloist once.  A long-lived service can
+    race with Soloist startup/login and land on the Web API fallback forever.
+    This backend keeps the current concrete backend and periodically re-probes
+    local Soloist while the Web API fallback is active, switching to
+    :class:`SoloistBackend` as soon as it answers.  Controls probe immediately
+    so the next user action uses the local path.  The wrapper exposes the
+    active backend's poll cadence so the MPRIS bridge slows down with the Web
+    API fallback and speeds up after switching to Soloist.
+    """
+
+    def __init__(
+        self,
+        soloist_device: SoloistDevice,
+        *,
+        manager_factory: Any = None,
+        reprobe_interval: float = AUTO_REPROBE_INTERVAL,
+        clock: Any = time.monotonic,
+    ) -> None:
+        self.soloist_device = soloist_device
+        self._manager_factory = manager_factory
+        self._reprobe_interval = max(0.0, float(reprobe_interval))
+        self._clock = clock
+        self._backend: PlaybackBackend = choose_backend(
+            "auto",
+            soloist_device=soloist_device,
+            manager_factory=manager_factory,
+        )
+        self._last_probe = float(self._clock())
+
+    @property
+    def active_backend(self) -> PlaybackBackend:
+        return self._backend
+
+    @property
+    def backend_name(self) -> str:
+        return type(self._backend).__name__
+
+    @property
+    def poll_interval_floor(self) -> float:
+        return float(getattr(self._backend, "poll_interval_floor", 0.0) or 0.0)
+
+    @property
+    def idle_poll_interval(self) -> float:
+        return float(getattr(self._backend, "idle_poll_interval", 0.0) or 0.0)
+
+    def _maybe_switch(self, *, force: bool = False) -> bool:
+        """Upgrade to Soloist when reachable; return True if switched."""
+        if not isinstance(self._backend, WebApiBackend):
+            return False
+        now = float(self._clock())
+        if not force and now - self._last_probe < self._reprobe_interval:
+            return False
+        self._last_probe = now
+        if not soloist_reachable(self.soloist_device):
+            return False
+        self._backend = SoloistBackend(self.soloist_device)
+        log_event(
+            _MPRIS_LOG,
+            "mpris.backend_switched",
+            backend="soloist",
+            previous_backend="web",
+            requested="auto",
+            reason="reachable",
+            **_soloist_device_fields(self.soloist_device),
+        )
+        return True
+
+    def now_playing(self) -> NowPlaying | None:
+        self._maybe_switch()
+        return self._backend.now_playing()
+
+    def _control(self, name: str, *args: Any) -> Any:
+        self._maybe_switch(force=True)
+        return getattr(self._backend, name)(*args)
+
+    def play(self, uri: str | None = None) -> None:
+        self._control("play", uri)
+
+    def pause(self) -> None:
+        self._control("pause")
+
+    def next(self) -> None:
+        self._control("next")
+
+    def previous(self) -> None:
+        self._control("previous")
+
+    def seek(self, position_ms: int) -> None:
+        self._control("seek", position_ms)
+
+    def set_volume(self, percent: int) -> None:
+        self._control("set_volume", percent)
+
+    def set_shuffle(self, enabled: bool) -> None:
+        self._control("set_shuffle", enabled)
+
+    def set_repeat(self, mode: str) -> None:
+        self._control("set_repeat", mode)
+
+
+def choose_mpris_backend(
+    kind: str,
+    *,
+    soloist_device: SoloistDevice | None = None,
+    manager_factory: Any = None,
+    reprobe_interval: float = AUTO_REPROBE_INTERVAL,
+) -> PlaybackBackend:
+    """Build the backend for the long-lived MPRIS bridge.
+
+    Explicit ``soloist``/``web`` modes stay fixed; ``auto`` returns an
+    :class:`AutoBackend` that can upgrade from Web API to Soloist at runtime.
+    """
+    clean = (kind or "auto").strip().lower()
+    if clean != "auto":
+        return choose_backend(
+            clean,
+            soloist_device=soloist_device,
+            manager_factory=manager_factory,
+        )
+    device = soloist_device
+    if device is None:
+        device = SoloistDevice()
+    return AutoBackend(
+        device,
+        manager_factory=manager_factory,
+        reprobe_interval=reprobe_interval,
+    )
+
+
 class MprisController:
     """Owns MPRIS state/controls; the D-Bus layer delegates to it."""
 
@@ -350,7 +490,7 @@ class MprisController:
             level="DEBUG",
             identity=self.identity,
             desktop_entry=self.desktop_entry,
-            backend=type(backend).__name__,
+            backend=backend_name(backend),
         )
 
     # -- state ---------------------------------------------------------
@@ -365,7 +505,7 @@ class MprisController:
                     _MPRIS_LOG,
                     "mpris.refresh_failed",
                     level="WARNING",
-                    backend=type(self.backend).__name__,
+                    backend=backend_name(self.backend),
                     error_type=type(exc).__name__,
                     error=message,
                 )
@@ -374,7 +514,7 @@ class MprisController:
                     _MPRIS_LOG,
                     "mpris.refresh_failed",
                     level="DEBUG",
-                    backend=type(self.backend).__name__,
+                    backend=backend_name(self.backend),
                     error_type=type(exc).__name__,
                     error=message,
                     repeated=True,
@@ -385,7 +525,7 @@ class MprisController:
             log_event(
                 _MPRIS_LOG,
                 "mpris.refresh_recovered",
-                backend=type(self.backend).__name__,
+                backend=backend_name(self.backend),
                 previous_error=self._last_refresh_error,
             )
             self._last_refresh_error = None
@@ -409,7 +549,7 @@ class MprisController:
             log_event(
                 _MPRIS_LOG,
                 "mpris.state_changed",
-                backend=type(self.backend).__name__,
+                backend=backend_name(self.backend),
                 changed=sorted(changed),
                 playback_status=new_state.playback_status,
                 previous_playback_status=old_state.playback_status,
@@ -425,7 +565,7 @@ class MprisController:
                 _MPRIS_LOG,
                 "mpris.refresh",
                 level="DEBUG",
-                backend=type(self.backend).__name__,
+                backend=backend_name(self.backend),
                 playback_status=new_state.playback_status,
                 track_id=new_state.track_id,
             )
@@ -454,7 +594,7 @@ class MprisController:
                 level="WARNING",
                 action=action,
                 control_args=list(args),
-                backend=type(self.backend).__name__,
+                backend=backend_name(self.backend),
                 error_type=type(exc).__name__,
                 error=str(exc),
                 duration_ms=round((time.monotonic() - started) * 1000),
@@ -465,7 +605,7 @@ class MprisController:
             "mpris.control",
             action=action,
             control_args=list(args),
-            backend=type(self.backend).__name__,
+            backend=backend_name(self.backend),
             duration_ms=round((time.monotonic() - started) * 1000),
         )
         self.refresh()
@@ -519,7 +659,7 @@ class MprisController:
         log_event(
             _MPRIS_LOG,
             "mpris.quit_requested",
-            backend=type(self.backend).__name__,
+            backend=backend_name(self.backend),
         )
         if callable(self.on_quit):
             self.on_quit()
@@ -773,7 +913,7 @@ class MprisBridge:
             bus_name=self.bus_name,
             identity=self.controller.identity,
             interval=self.interval,
-            backend=type(self.controller.backend).__name__,
+            backend=backend_name(self.controller.backend),
             poll_interval_active=self.poll_interval("Playing"),
             poll_interval_paused=self.poll_interval("Paused"),
             poll_interval_idle=self.poll_interval("Stopped"),
@@ -837,7 +977,7 @@ class MprisBridge:
                     "mpris.name_acquired",
                     bus_name=self.bus_name,
                     identity=self.controller.identity,
-                    backend=type(self.controller.backend).__name__,
+                    backend=backend_name(self.controller.backend),
                     playback_status=self.controller.state.playback_status,
                 )
             elif not active and name_owned:
@@ -889,7 +1029,7 @@ class MprisBridge:
                     level="DEBUG",
                     delay_seconds=delay,
                     playback_status=self.controller.state.playback_status,
-                    backend=type(self.controller.backend).__name__,
+                    backend=backend_name(self.controller.backend),
                     first_poll=is_first,
                 )
                 await asyncio.sleep(delay)
@@ -920,7 +1060,7 @@ class MprisBridge:
                 "mpris.bridge_stopped",
                 bus_name=self.bus_name,
                 name_owned=name_owned,
-                backend=type(self.controller.backend).__name__,
+                backend=backend_name(self.controller.backend),
             )
             bus.disconnect()
 

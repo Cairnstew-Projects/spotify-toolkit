@@ -15,7 +15,7 @@ import time
 from spotify_playlist_manager import PlaylistManager
 from spotify_playlist_manager.logging_config import (
     RedactionFilter,
-    _xdg_state_dir,
+    default_log_path,
     log_event,
     setup_logging,
 )
@@ -687,13 +687,13 @@ def cmd_mpris(mgr: PlaylistManager | None, args: argparse.Namespace) -> None:
     from spotify_playlist_manager.mpris import (
         DEFAULT_BUS_NAME,
         DEFAULT_IDENTITY,
-        choose_backend,
+        choose_mpris_backend,
         run_mpris,
     )
     from spotify_playlist_manager.soloist import SoloistDevice
 
     device = SoloistDevice(data_dir=args.data_dir)
-    backend = choose_backend(args.backend, soloist_device=device)
+    backend = choose_mpris_backend(args.backend, soloist_device=device)
     run_mpris(
         backend,
         identity=args.identity or DEFAULT_IDENTITY,
@@ -727,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.log_file is not None:
         log_file = args.log_file
     else:
-        log_file = str(_xdg_state_dir() / "spm.log")
+        log_file = str(default_log_path())
 
     setup_logging(
         level=log_level,

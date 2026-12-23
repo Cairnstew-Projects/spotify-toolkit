@@ -450,7 +450,8 @@ services.spotify-playlist-manager = {
   `org.mpris.MediaPlayer2.spotify_playlist_manager` with playback state,
   metadata, position, shuffle/repeat/volume and transport controls. With
   `backend = "auto"` it uses Soloist's local `ctl` when reachable (no Web API
-  quota), falling back to the Web API. Set Caelestia's
+  quota), falling back to the Web API and automatically switching to Soloist
+  once it becomes reachable. Set Caelestia's
   `my.programs.caelestia.ui.services.defaultPlayer = "Spotify"` (or rely on it
   being the only player) to prefer it.
 - The NixOS module (`nixosModules.default`, `services.spotify-playlist-manager`)
