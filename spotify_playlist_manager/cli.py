@@ -690,6 +690,7 @@ def cmd_mpris(mgr: PlaylistManager | None, args: argparse.Namespace) -> None:
         choose_mpris_backend,
         run_mpris,
     )
+    from spotify_playlist_manager.artwork import ArtworkCache
     from spotify_playlist_manager.soloist import SoloistDevice
     from spotify_playlist_manager.shuffle import ShuffleCoordinator, ShufflePlanStore
 
@@ -702,6 +703,7 @@ def cmd_mpris(mgr: PlaylistManager | None, args: argparse.Namespace) -> None:
         bus_name=args.bus_name or DEFAULT_BUS_NAME,
         interval=args.interval,
         shuffle_coordinator=coordinator,
+        artwork_cache=ArtworkCache(),
     )
 
 

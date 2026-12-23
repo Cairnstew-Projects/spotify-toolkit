@@ -32,6 +32,11 @@ Item {
     property string shuffleMode: "off"
     property string shufflePlaylistId: ""
     property bool shuffleAvailable: false
+    property var artworkIndex: ({})
+    property var artworkQueue: []
+    property var artworkQueued: ({})
+    property var artworkBatch: []
+    property bool artworkBusy: false
     property string errorMessage: ""
     property string infoMessage: ""
 
@@ -239,6 +244,52 @@ Item {
         root.infoMessage = "";
         shuffleProc.command = [root.command, "ui", "shuffle", mode];
         shuffleProc.running = true;
+    }
+
+    // Artwork is cached to local files by the backend: Qt 6.12's HTTP/2
+    // client crashes on remote image responses, so QML must only load file://
+    // URIs.  Requests are batched into one `ui artwork` process.
+    function artFor(url) {
+        const source = typeof url === "string" ? url : "";
+        if (!source)
+            return "";
+        if (source.startsWith("file://") || source.startsWith("/"))
+            return source;
+        const resolved = root.artworkIndex[source];
+        if (resolved !== undefined)
+            return resolved;
+        root._queueArtwork(source);
+        return "";
+    }
+
+    function _queueArtwork(url) {
+        if (root.artworkQueued[url])
+            return;
+        const queued = Object.assign({}, root.artworkQueued);
+        queued[url] = true;
+        root.artworkQueued = queued;
+        root.artworkQueue = root.artworkQueue.concat([url]);
+        if (!artworkTimer.running)
+            artworkTimer.restart();
+    }
+
+    function _flushArtwork() {
+        if (root.artworkBusy || root.artworkQueue.length === 0)
+            return;
+        const batch = root.artworkQueue.slice(0, 24);
+        root.artworkQueue = root.artworkQueue.slice(batch.length);
+        root.artworkBatch = batch;
+        root.artworkBusy = true;
+        artworkProc.command = [root.command, "ui", "artwork", ...batch];
+        artworkProc.running = true;
+    }
+
+    Timer {
+        id: artworkTimer
+
+        interval: 80
+        repeat: false
+        onTriggered: root._flushArtwork()
     }
 
     function refreshAll() {
@@ -482,6 +533,38 @@ Item {
             id: shuffleErr
         }
         onExited: root.shuffleInFlight = false
+    }
+
+    Process {
+        id: artworkProc
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let data = null;
+                try {
+                    data = JSON.parse((text || "").trim());
+                } catch (e) {
+                    data = null;
+                }
+                const updates = {};
+                for (const url of root.artworkBatch) {
+                    const value = data && data.artwork ? data.artwork[url] : "";
+                    updates[url] = typeof value === "string" ? value : "";
+                }
+                root.artworkIndex = Object.assign({}, root.artworkIndex, updates);
+                const queued = Object.assign({}, root.artworkQueued);
+                for (const url of root.artworkBatch)
+                    delete queued[url];
+                root.artworkQueued = queued;
+                root.artworkBatch = [];
+                root.artworkBusy = false;
+                if (root.artworkQueue.length > 0)
+                    artworkTimer.restart();
+            }
+        }
+        stderr: StdioCollector {
+            id: artworkErr
+        }
     }
 
     Process {

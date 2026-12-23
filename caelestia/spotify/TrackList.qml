@@ -41,6 +41,7 @@ Item {
 
             readonly property bool current: !!root.currentTrackId && modelData.id === root.currentTrackId
             readonly property bool isRatingTarget: !!root.ratingTargetId && modelData.id === root.ratingTargetId
+            readonly property string artSource: root.backend ? root.backend.artFor(modelData.image_url || "") : ""
             readonly property bool hasRating: root.backend ? root.backend.ratingFor(modelData.id) !== null : false
             readonly property string ratingText: root.backend ? root.backend.ratingTextFor(modelData.id) : ""
             readonly property string artistsText: (modelData.artists || []).join(", ")
@@ -118,14 +119,14 @@ Item {
                         text: "music_note"
                         color: Colours.palette.m3onSurfaceVariant
                         fontStyle: Tokens.font.icon.small
-                        visible: !(track.modelData.image_url || "")
+                        visible: track.artSource === ""
                     }
 
                     Image {
                         anchors.fill: parent
                         asynchronous: true
                         fillMode: Image.PreserveAspectCrop
-                        source: track.modelData.image_url || ""
+                        source: track.artSource
                         visible: source !== "" && status === Image.Ready
                     }
                 }

@@ -15,6 +15,27 @@ from spotify_playlist_manager.soloist import SoloistDevice, now_playing_from_sol
 from spotify_playlist_manager.ui import UIService, _track_from_payload
 
 
+class PassThroughArtworkCache:
+    """Pretend every artwork URL is already local (keeps tests offline)."""
+
+    def local_url(self, url):
+        return url
+
+    def local_urls(self, urls):
+        return {url: url for url in dict.fromkeys(urls)}
+
+
+class MappingArtworkCache:
+    def __init__(self, mapping):
+        self.mapping = mapping
+
+    def local_url(self, url):
+        return self.mapping.get(url, "")
+
+    def local_urls(self, urls):
+        return {url: self.mapping.get(url, "") for url in dict.fromkeys(urls)}
+
+
 class FakeManager:
     """Minimal stand-in for PlaylistManager endpoints used by UIService."""
 
@@ -179,6 +200,7 @@ def _service(tmp_path, manager=None, **kwargs):
     store = kwargs.pop("store", None) or RatingStore(path=tmp_path / "ratings.json")
     kwargs.setdefault("state_path", tmp_path / "ui-state.json")
     kwargs.setdefault("shuffle_path", tmp_path / "shuffle-plan.json")
+    kwargs.setdefault("artwork_cache", PassThroughArtworkCache())
     # Keep tests independent of a real Soloist binary/daemon on the host.
     kwargs.setdefault("soloist_device", UnreachableSoloist())
     return UIService(
@@ -444,6 +466,35 @@ def test_sync_rewrites_playlist_by_rating(tmp_path):
     assert result["rated_count"] == 1
     assert result["unrated_count"] == 1
     assert ("replace_tracks", "p1", ["spotify:track:t2", "spotify:track:t1"]) in manager.calls
+
+
+def test_now_localises_artwork_and_artwork_command_maps_urls(tmp_path):
+    remote = "https://i.scdn.co/image/ab67616d00001e02abc"
+    local = "file:///tmp/art.jpg"
+    playing = NowPlaying(
+        track=Track(
+            id="t9",
+            name="Nine",
+            artists=["A"],
+            uri="spotify:track:t9",
+            image_url=remote,
+        ),
+        is_playing=True,
+        progress_ms=100,
+        volume_percent=50,
+    )
+    manager = FakeManager()
+    manager.now_playing = lambda: playing
+    service = _service(
+        tmp_path,
+        manager=manager,
+        artwork_cache=MappingArtworkCache({remote: local}),
+    )
+    payload = service.now()
+    assert payload["now"]["track"]["image_url"] == local
+    assert service.artwork([remote, "https://i.scdn.co/image/missing"]) == {
+        "artwork": {remote: local, "https://i.scdn.co/image/missing": ""}
+    }
 
 
 def test_now_includes_track_rating(tmp_path):

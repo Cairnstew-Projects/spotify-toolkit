@@ -310,6 +310,7 @@ spotify-playlist-manager ui ratings --limit 100
 spotify-playlist-manager ui remove-rating <track-id>
 spotify-playlist-manager ui sync <playlist> [--dry-run]
 spotify-playlist-manager ui now
+spotify-playlist-manager ui artwork <url> [<url> ...]
 ```
 
 Playback commands prefer a reachable Soloist daemon (`--backend auto`) and
@@ -326,6 +327,13 @@ volume sound bar backed by `ui volume` (Soloist local when available, otherwise
 the Web API with a single request per slider release). See
 [docs/desktop-client.md](docs/desktop-client.md) for the full desktop guide,
 logging/event reference, and request-budget details.
+
+Artwork is cached to local files under
+`$XDG_CACHE_HOME/spotify-playlist-manager/artwork` by `ui artwork` (and by the
+MPRIS bridge for `mpris:artUrl`). Clients load the returned `file://` URIs
+instead of remote image URLs: Qt 6.12.0 can crash in its HTTP/2 stack while
+fetching remote images. `ui now` also reports the current track's cached local
+`image_url`.
 
 `ui shuffle` adds shuffle modes for playlist playback. Soloist only exposes a
 binary shuffle flag and does not implement Spotify's Connect `set_options`

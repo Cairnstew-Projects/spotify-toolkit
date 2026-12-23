@@ -31,8 +31,9 @@ import json
 import logging
 import os
 import time
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
+from .artwork import ArtworkCache
 from .client import PlaylistManager
 from .errors import SpotifyPlaylistError
 from .logging_config import log_event
@@ -104,6 +105,7 @@ class UIService:
         soloist_device: SoloistDevice | None = None,
         state_path: str | os.PathLike[str] | None = None,
         shuffle_path: str | os.PathLike[str] | None = None,
+        artwork_cache: ArtworkCache | None = None,
     ) -> None:
         self._flow = flow
         self._db = db
@@ -114,6 +116,7 @@ class UIService:
         self._soloist_device = soloist_device
         self._state_path = state_path
         self._shuffle_path = shuffle_path
+        self._artwork_cache = artwork_cache
         self._state: UIStateStore | None = None
         self._shuffle_store: ShufflePlanStore | None = None
 
@@ -151,6 +154,12 @@ class UIService:
     @property
     def shuffle_coordinator(self) -> ShuffleCoordinator:
         return ShuffleCoordinator(self.soloist_device, self.shuffle_store)
+
+    @property
+    def artwork_cache(self) -> ArtworkCache:
+        if self._artwork_cache is None:
+            self._artwork_cache = ArtworkCache()
+        return self._artwork_cache
 
     def _remember_playlist(self, playlist_id: str | None) -> None:
         if playlist_id:
@@ -260,7 +269,12 @@ class UIService:
             )
             return {"playing": False, "now": None}
         payload = now.to_dict()
-        payload["track"] = self._track_payload(now.track)
+        track_payload = self._track_payload(now.track)
+        if track_payload.get("image_url"):
+            track_payload["image_url"] = self.artwork_cache.local_url(
+                str(track_payload["image_url"])
+            )
+        payload["track"] = track_payload
         log_event(
             _UI_LOG,
             "ui.now",
@@ -272,6 +286,19 @@ class UIService:
             backend=type(backend).__name__,
         )
         return {"playing": True, "now": payload}
+
+    def artwork(self, urls: Iterable[str] | str) -> dict[str, Any]:
+        """Resolve artwork URLs to cached local ``file://`` URIs."""
+        values = [urls] if isinstance(urls, str) else list(urls)
+        resolved = self.artwork_cache.local_urls(values)
+        log_event(
+            _UI_LOG,
+            "ui.artwork",
+            level="DEBUG",
+            requested=len(resolved),
+            resolved=sum(1 for value in resolved.values() if value),
+        )
+        return {"artwork": resolved}
 
     def current_playback(self) -> NowPlaying | None:
         return self.playback_backend().now_playing()
@@ -813,16 +840,20 @@ def add_parser(subparsers: Any) -> Any:
     p = ui.add_parser("now", help="show current playback snapshot")
     p.set_defaults(func=cmd_ui, needs_manager=False)
 
-    p = ui.add_parser(
-        "shuffle",
-        help="show or set shuffle mode (off/shuffle/smart/smart_recs)",
-    )
+    p = ui.add_parser("shuffle", help="show or set shuffle mode (off/shuffle/smart/smart_recs)")
     p.add_argument(
         "mode",
         nargs="?",
         default=None,
         help="off, shuffle, smart, smart_recs (omit to query)",
     )
+    p.set_defaults(func=cmd_ui, needs_manager=False)
+
+    p = ui.add_parser(
+        "artwork",
+        help="resolve artwork URLs to cached local files (file:// URIs)",
+    )
+    p.add_argument("urls", nargs="+", help="Spotify artwork image URLs")
     p.set_defaults(func=cmd_ui, needs_manager=False)
 
     return parser
@@ -868,6 +899,9 @@ def _ui_args_summary(args: Any) -> dict[str, Any]:
                 summary[key] = value
     if getattr(args, "track_json", None):
         summary["track_json"] = True
+    urls = getattr(args, "urls", None)
+    if isinstance(urls, list):
+        summary["artwork_url_count"] = len(urls)
     return summary
 
 
@@ -889,6 +923,12 @@ def _ui_result_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
         summary["track_count"] = len(payload["tracks"])
     if isinstance(payload.get("ratings"), list):
         summary["rating_count"] = len(payload["ratings"])
+    artwork = payload.get("artwork")
+    if isinstance(artwork, Mapping):
+        summary["artwork_requested"] = len(artwork)
+        summary["artwork_resolved"] = sum(
+            1 for value in artwork.values() if value
+        )
     playlist = payload.get("playlist")
     if isinstance(playlist, Mapping):
         summary["playlist_id"] = playlist.get("id")
@@ -955,6 +995,8 @@ def cmd_ui(mgr: PlaylistManager | None, args: Any) -> None:
         payload = service.now()
     elif action == "shuffle":
         payload = service.shuffle(args.mode)
+    elif action == "artwork":
+        payload = service.artwork(args.urls)
     else:  # pragma: no cover - argparse restricts actions
         raise ValueError(f"unknown ui action: {action}")
     log_event(

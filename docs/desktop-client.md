@@ -282,6 +282,7 @@ spotify ui ratings --limit 100
 spotify ui remove-rating <track-id>
 spotify ui sync <playlist> [--dry-run]
 spotify ui now
+spotify ui artwork <url> [<url> ...]  # cache artwork and return file:// URIs
 ```
 
 ### Shuffle modes
@@ -306,6 +307,20 @@ local API cannot toggle Spotify's native Smart Shuffle
 (`context_enhancement = RECOMMENDATION`, sent only by official Spotify clients),
 so these smart modes are local behaviours rather than Spotify's own rec engine.
 The Caelestia player bar exposes them through its shuffle button menu.
+
+### Artwork cache
+
+`spotify ui artwork <url> ...` downloads Spotify artwork into
+`$XDG_CACHE_HOME/spotify-playlist-manager/artwork` (override
+`SPM_ARTWORK_CACHE_DIR`) and returns a `{url: file://...}` map; only
+`https://*.scdn.co` and `https://*.spotifycdn.com` URLs are accepted. The MPRIS
+bridge resolves `mpris:artUrl` the same way and omits it when a download fails,
+so Caelestia/Quickshell never fetches artwork over Qt's network stack. This is
+a workaround for Qt 6.12.0 crashing in `QHttp2ProtocolHandler` while parsing
+HTTP/2 image responses; `ui now` likewise returns the current track's local
+`image_url`. The Caelestia Spotify tab sends all image URLs through
+`backend.artFor(...)`, which batches `ui artwork` calls and only binds local
+`file://` sources to QML `Image` elements.
 
 ## NixOS / Home Manager integration
 
@@ -348,6 +363,7 @@ Soloist service so its bundled audio driver can open PipeWire on NixOS.
 | `${XDG_STATE_HOME}/spotify-playlist-manager/ui-state.json` | Last used playlist (`last_playlist_id`) |
 | `${XDG_STATE_HOME}/spotify-playlist-manager/rate-limit.json` | Shared pacing/429 cooldown state |
 | `${XDG_STATE_HOME}/spotify-playlist-manager/logs/spm.log` | Structured API/event logs |
+| `${XDG_CACHE_HOME}/spotify-playlist-manager/artwork` | Cached album/playlist artwork files (override `SPM_ARTWORK_CACHE_DIR`) |
 | `${XDG_DATA_HOME}/soloist` | Soloist device identity, session, WS port files |
 | `${XDG_CACHE_HOME}/soloist` | Soloist track cache |
 
@@ -382,6 +398,12 @@ Soloist service so its bundled audio driver can open PipeWire on NixOS.
   `/me/player` calls while Soloist is active.
 - **Volume slider disabled**: it needs an active MPRIS player with volume
   support; start playing a track first.
+- **Quickshell/Caelestia crashes in `QHttp2ProtocolHandler` / `QNetworkAccessManager`**:
+  Qt 6.12.0 segfaults on some remote HTTP/2 image responses. Check MPRIS
+  `mpris:artUrl` is a `file://` path from the artwork cache and that the
+  Spotify tab shows cached art; `ui artwork` only allows Spotify CDN hosts and
+  returns `""` on failures (no remote fallback). Old remote links in logs are
+  expected until a track/UI refresh.
 
 ## Development
 

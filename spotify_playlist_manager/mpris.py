@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .artwork import ArtworkCache
 from .logging_config import log_event
 from .models import NowPlaying
 from .soloist import SoloistDevice, SoloistError
@@ -498,11 +499,13 @@ class MprisController:
         identity: str = DEFAULT_IDENTITY,
         desktop_entry: str = DEFAULT_DESKTOP_ENTRY,
         shuffle_coordinator: Any = None,
+        artwork_cache: ArtworkCache | None = None,
     ) -> None:
         self.backend = backend
         self.identity = identity or DEFAULT_IDENTITY
         self.desktop_entry = desktop_entry or DEFAULT_DESKTOP_ENTRY
         self.shuffle_coordinator = shuffle_coordinator
+        self.artwork_cache = artwork_cache
         self.state = MprisState()
         self.on_quit: Any = None
         self._captured_at = time.monotonic()
@@ -554,6 +557,16 @@ class MprisController:
             self._last_refresh_error = None
 
         new_state = state_from_now_playing(now)
+        if now is not None and self.artwork_cache is not None:
+            art_entry = new_state.metadata.get("mpris:artUrl")
+            source_art = str(art_entry[1]) if art_entry else ""
+            local_art = (
+                self.artwork_cache.local_url(source_art) if source_art else ""
+            )
+            if local_art:
+                new_state.metadata["mpris:artUrl"] = ("s", local_art)
+            else:
+                new_state.metadata.pop("mpris:artUrl", None)
         old_state = self.state
         self.state = new_state
         self._captured_at = time.monotonic()
@@ -1135,6 +1148,7 @@ def run_mpris(
     bus_name: str = DEFAULT_BUS_NAME,
     interval: float = 1.0,
     shuffle_coordinator: Any = None,
+    artwork_cache: ArtworkCache | None = None,
 ) -> None:
     """Run the MPRIS bridge until SIGINT/SIGTERM or a D-Bus Quit call."""
     controller = MprisController(
@@ -1142,6 +1156,7 @@ def run_mpris(
         identity=identity,
         desktop_entry=desktop_entry,
         shuffle_coordinator=shuffle_coordinator,
+        artwork_cache=artwork_cache,
     )
     bridge = MprisBridge(controller, bus_name=bus_name, interval=interval)
     asyncio.run(bridge.run())

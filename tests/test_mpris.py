@@ -441,6 +441,34 @@ def test_soloist_and_web_backends_delegate() -> None:
     client.repeat.assert_called_once_with("off")
 
 
+def test_controller_localises_mpris_artwork_and_drops_remote_on_failure() -> None:
+    class FakeArtworkCache:
+        def __init__(self, mapping):
+            self.mapping = mapping
+
+        def local_url(self, url):
+            return self.mapping.get(url, "")
+
+    now = _now()
+    now.track.image_url = "https://i.scdn.co/image/abc"
+    backend = FakeBackend(now)
+    controller = MprisController(
+        backend,
+        artwork_cache=FakeArtworkCache({"https://i.scdn.co/image/abc": "file:///tmp/art.jpg"}),
+    )
+    controller.refresh()
+    assert controller.state.metadata["mpris:artUrl"] == ("s", "file:///tmp/art.jpg")
+
+    backend.value = _now()
+    backend.value.track.image_url = "https://i.scdn.co/image/missing"
+    controller = MprisController(
+        backend,
+        artwork_cache=FakeArtworkCache({}),
+    )
+    controller.refresh()
+    assert "mpris:artUrl" not in controller.state.metadata
+
+
 def test_controller_refresh_ticks_shuffle_coordinator_for_soloist_only() -> None:
     from unittest.mock import MagicMock
 

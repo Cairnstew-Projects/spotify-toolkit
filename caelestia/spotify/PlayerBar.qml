@@ -22,6 +22,7 @@ StyledRect {
     readonly property bool activePlaying: root.hasActive && root.active.isPlaying
     readonly property bool hasUnknownLength: (root.active?.length ?? 0) > 2147483647
     readonly property string artUrl: root.hasActive ? Players.getArtUrl(root.active) : ""
+    readonly property string artSource: root.backend ? root.backend.artFor(root.artUrl) : ""
 
     readonly property string activeTrackId: {
         if (!root.hasActive || !root.backend)
@@ -139,14 +140,14 @@ StyledRect {
                     text: "music_note"
                     color: Colours.palette.m3onSurfaceVariant
                     fontStyle: Tokens.font.icon.large
-                    visible: root.artUrl === ""
+                    visible: root.artSource === ""
                 }
 
                 Image {
                     anchors.fill: parent
                     asynchronous: true
                     fillMode: Image.PreserveAspectCrop
-                    source: root.artUrl
+                    source: root.artSource
                     visible: source !== "" && status === Image.Ready
                 }
             }

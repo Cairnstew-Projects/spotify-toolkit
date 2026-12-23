@@ -242,6 +242,7 @@ ColumnLayout {
                 height: 48
 
                 readonly property bool selected: root.selectedPlaylistId === modelData.id
+                readonly property string artSource: root.backend ? root.backend.artFor(modelData.image_url || "") : ""
 
                 StyledRect {
                     anchors.fill: parent
@@ -279,14 +280,14 @@ ColumnLayout {
                             text: "queue_music"
                             color: Colours.palette.m3onSurfaceVariant
                             fontStyle: Tokens.font.icon.small
-                            visible: playlistRow.modelData.image_url ? false : true
+                            visible: playlistRow.artSource === ""
                         }
 
                         Image {
                             anchors.fill: parent
                             asynchronous: true
                             fillMode: Image.PreserveAspectCrop
-                            source: playlistRow.modelData.image_url || ""
+                            source: playlistRow.artSource
                             visible: source !== "" && status === Image.Ready
                         }
                     }
