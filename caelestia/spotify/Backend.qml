@@ -1,0 +1,445 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import Quickshell.Io
+
+Item {
+    id: root
+
+    // Replaced at package build time with the absolute wrapper path (the
+    // `spotify` wrapper sources the runtime env file and sets the token cache).
+    readonly property string command: "@SPOTIFY_UI@"
+
+    property var playlists: []
+    property var selectedPlaylist: null
+    property var tracks: []
+    property var searchResults: []
+    property var ratings: []
+    property var ratingIndex: ({})
+    property string selectedPlaylistId: ""
+    readonly property int playlistTrackCount: root.tracks.length > 0
+        ? root.tracks.length
+        : (root.selectedPlaylist ? (root.selectedPlaylist.track_count || 0) : 0)
+    property string searchQuery: ""
+    property bool loadingPlaylists: false
+    property bool loadingPlaylist: false
+    property bool loadingSearch: false
+    property bool loadingRatings: false
+    property bool ratingInFlight: false
+    property bool syncInFlight: false
+    property string errorMessage: ""
+    property string infoMessage: ""
+
+    signal playlistLoaded()
+
+    function clearMessages() {
+        root.errorMessage = "";
+        root.infoMessage = "";
+    }
+
+    function _parse(text, stderrText) {
+        const raw = (text || "").trim();
+        if (!raw) {
+            const detail = (stderrText || "").trim();
+            root.errorMessage = detail
+                ? detail.replace(/^error:\s*/i, "")
+                : "Spotify backend returned no data";
+            return null;
+        }
+        try {
+            return JSON.parse(raw);
+        } catch (e) {
+            root.errorMessage = "Could not parse Spotify backend response";
+            return null;
+        }
+    }
+
+    function _indexTracks(list) {
+        const idx = Object.assign({}, root.ratingIndex);
+        let changed = false;
+        for (const track of list || []) {
+            if (track && track.id && track.rating !== null && track.rating !== undefined) {
+                idx[track.id] = {
+                    track_id: track.id,
+                    rating: track.rating,
+                    rating_text: track.rating_text || "",
+                    count: track.rating_count || 0
+                };
+                changed = true;
+            }
+        }
+        if (changed)
+            root.ratingIndex = idx;
+    }
+
+    function ratingFor(trackId) {
+        if (!trackId)
+            return null;
+        const entry = root.ratingIndex[trackId];
+        return entry ? entry.rating : null;
+    }
+
+    function ratingCountFor(trackId) {
+        if (!trackId)
+            return 0;
+        const entry = root.ratingIndex[trackId];
+        return entry ? entry.count : 0;
+    }
+
+    function ratingTextFor(trackId) {
+        if (!trackId)
+            return "";
+        const entry = root.ratingIndex[trackId];
+        return entry ? (entry.rating_text || String(entry.rating)) : "";
+    }
+
+    function _applyLocalRating(trackId, rating, count, ratingText) {
+        const idx = Object.assign({}, root.ratingIndex);
+        if (rating === null || rating === undefined)
+            delete idx[trackId];
+        else
+            idx[trackId] = {
+                track_id: trackId,
+                rating: rating,
+                rating_text: ratingText || "",
+                count: count || 0
+            };
+        root.ratingIndex = idx;
+
+        const patch = list => list.map(track => track && track.id === trackId
+            ? Object.assign({}, track, {
+                rating: rating === undefined ? null : rating,
+                rating_count: count || 0,
+                rating_text: ratingText || ""
+            })
+            : track);
+        root.tracks = patch(root.tracks);
+        root.searchResults = patch(root.searchResults);
+    }
+
+    function _setErrorFrom(stderrText) {
+        const detail = (stderrText || "").trim();
+        root.errorMessage = detail
+            ? detail.replace(/^error:\s*/i, "")
+            : "Spotify backend request failed";
+    }
+
+    // -- reading ---------------------------------------------------------
+
+    function loadPlaylists() {
+        if (playlistsProc.running)
+            return;
+        root.loadingPlaylists = true;
+        root.errorMessage = "";
+        playlistsProc.command = [root.command, "ui", "playlists"];
+        playlistsProc.running = true;
+    }
+
+    function loadPlaylist(id) {
+        if (!id || playlistProc.running)
+            return;
+        root.selectedPlaylistId = id;
+        root.loadingPlaylist = true;
+        root.errorMessage = "";
+        playlistProc.command = [root.command, "ui", "playlist", id];
+        playlistProc.running = true;
+    }
+
+    function search(query) {
+        const q = query.trim();
+        root.searchQuery = q;
+        if (!q) {
+            root.searchResults = [];
+            return;
+        }
+        if (searchProc.running) {
+            searchProc.running = false;
+            searchProc.requested = "";
+        }
+        root.loadingSearch = true;
+        root.errorMessage = "";
+        searchProc.requested = q;
+        searchProc.command = [root.command, "ui", "search", q, "--limit", "40"];
+        searchProc.running = true;
+    }
+
+    function clearSearch() {
+        root.searchQuery = "";
+        root.searchResults = [];
+        if (searchProc.running)
+            searchProc.running = false;
+    }
+
+    function loadRatings() {
+        if (ratingsProc.running)
+            return;
+        root.loadingRatings = true;
+        ratingsProc.command = [root.command, "ui", "ratings", "--limit", "200"];
+        ratingsProc.running = true;
+    }
+
+    function refreshAll() {
+        root.loadPlaylists();
+        root.loadRatings();
+        if (root.selectedPlaylistId)
+            root.loadPlaylist(root.selectedPlaylistId);
+        if (root.searchQuery.trim().length > 0)
+            root.search(root.searchQuery);
+    }
+
+    // -- playback --------------------------------------------------------
+
+    function playTrack(track, playlistId, position) {
+        if (!track || !(track.uri || track.id))
+            return;
+        const ref = track.uri || track.id;
+        const args = ["ui", "play", ref];
+        if (playlistId) {
+            args.push("--playlist", playlistId);
+            if (position !== undefined && position !== null)
+                args.push("--position", String(position));
+        }
+        root.errorMessage = "";
+        playProc.command = [root.command, ...args];
+        playProc.running = true;
+    }
+
+    function playPlaylist(id) {
+        if (!id)
+            return;
+        root.errorMessage = "";
+        playProc.command = [root.command, "ui", "play-playlist", id];
+        playProc.running = true;
+    }
+
+    // -- rating ----------------------------------------------------------
+
+    function rateTrack(track, score) {
+        if (!track || !track.id || root.ratingInFlight)
+            return;
+        root.ratingInFlight = true;
+        root.errorMessage = "";
+        root.infoMessage = "";
+        rateProc.command = [
+            root.command,
+            "ui",
+            "rate",
+            String(score),
+            "--track-json",
+            JSON.stringify(track)
+        ];
+        rateProc.running = true;
+    }
+
+    function rateCurrent(score) {
+        if (root.ratingInFlight)
+            return;
+        root.ratingInFlight = true;
+        root.errorMessage = "";
+        root.infoMessage = "";
+        rateProc.command = [root.command, "ui", "rate-current", String(score)];
+        rateProc.running = true;
+    }
+
+    function removeRating(trackId) {
+        if (!trackId || root.ratingInFlight)
+            return;
+        root.ratingInFlight = true;
+        root.errorMessage = "";
+        root.infoMessage = "";
+        removeRatingProc.command = [root.command, "ui", "remove-rating", trackId];
+        removeRatingProc.running = true;
+    }
+
+    function syncPlaylist(id) {
+        if (!id || root.syncInFlight)
+            return;
+        root.syncInFlight = true;
+        root.errorMessage = "";
+        root.infoMessage = "";
+        syncProc.command = [root.command, "ui", "sync", id];
+        syncProc.running = true;
+    }
+
+    // -- processes -------------------------------------------------------
+
+    Process {
+        id: playlistsProc
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const data = root._parse(text, playlistsErr.text);
+                if (!data)
+                    return;
+                root.errorMessage = "";
+                root.playlists = Array.isArray(data.playlists) ? data.playlists : [];
+                if (root.selectedPlaylistId === "" && root.playlists.length > 0)
+                    root.loadPlaylist(root.playlists[0].id);
+            }
+        }
+        stderr: StdioCollector {
+            id: playlistsErr
+        }
+        onExited: root.loadingPlaylists = false
+    }
+
+    Process {
+        id: playlistProc
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const data = root._parse(text, playlistErr.text);
+                if (!data)
+                    return;
+                root.errorMessage = "";
+                root.selectedPlaylist = data.playlist || null;
+                root.tracks = Array.isArray(data.tracks) ? data.tracks : [];
+                root._indexTracks(root.tracks);
+                if (root.selectedPlaylist && root.selectedPlaylist.id) {
+                    const id = root.selectedPlaylist.id;
+                    const count = root.tracks.length > 0
+                        ? root.tracks.length
+                        : (root.selectedPlaylist.track_count || 0);
+                    root.playlists = root.playlists.map(item => item && item.id === id
+                        ? Object.assign({}, item, { track_count: count })
+                        : item);
+                }
+                root.playlistLoaded();
+            }
+        }
+        stderr: StdioCollector {
+            id: playlistErr
+        }
+        onExited: root.loadingPlaylist = false
+    }
+
+    Process {
+        id: searchProc
+
+        property string requested: ""
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const data = root._parse(text, searchErr.text);
+                if (!data)
+                    return;
+                if (searchProc.requested !== root.searchQuery)
+                    return;
+                root.errorMessage = "";
+                root.searchResults = Array.isArray(data.tracks) ? data.tracks : [];
+                root._indexTracks(root.searchResults);
+            }
+        }
+        stderr: StdioCollector {
+            id: searchErr
+        }
+        onExited: root.loadingSearch = false
+    }
+
+    Process {
+        id: ratingsProc
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const data = root._parse(text, ratingsErr.text);
+                if (!data)
+                    return;
+                root.ratings = Array.isArray(data.ratings) ? data.ratings : [];
+                const idx = {};
+                for (const entry of root.ratings) {
+                    if (entry && entry.track_id)
+                        idx[entry.track_id] = entry;
+                }
+                root.ratingIndex = idx;
+            }
+        }
+        stderr: StdioCollector {
+            id: ratingsErr
+        }
+        onExited: root.loadingRatings = false
+    }
+
+    Process {
+        id: playProc
+
+        stderr: StdioCollector {
+            id: playErr
+        }
+        onExited: code => {
+            if (code !== 0)
+                root._setErrorFrom(playErr.text);
+        }
+    }
+
+    Process {
+        id: rateProc
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const data = root._parse(text, rateErr.text);
+                if (!data)
+                    return;
+                root.errorMessage = "";
+                const track = data.track || {};
+                const trackId = data.track_id || track.id || "";
+                if (trackId) {
+                    root._applyLocalRating(
+                        trackId,
+                        data.rating,
+                        data.count,
+                        data.rating_text
+                    );
+                }
+                root.infoMessage = `Saved rating ${data.rating_text || data.rating}/10`;
+                root.loadRatings();
+            }
+        }
+        stderr: StdioCollector {
+            id: rateErr
+        }
+        onExited: root.ratingInFlight = false
+    }
+
+    Process {
+        id: removeRatingProc
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const data = root._parse(text, removeErr.text);
+                if (!data)
+                    return;
+                root.errorMessage = "";
+                if (data.track_id)
+                    root._applyLocalRating(data.track_id, null, 0, "");
+                root.infoMessage = data.removed ? "Rating removed" : "No rating to remove";
+                root.loadRatings();
+            }
+        }
+        stderr: StdioCollector {
+            id: removeErr
+        }
+        onExited: root.ratingInFlight = false
+    }
+
+    Process {
+        id: syncProc
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const data = root._parse(text, syncErr.text);
+                if (!data)
+                    return;
+                root.errorMessage = "";
+                root.infoMessage = data.changed
+                    ? `Sorted playlist by rating (${data.rated_count} rated)`
+                    : "Playlist is already in rating order";
+                if (root.selectedPlaylistId)
+                    root.loadPlaylist(root.selectedPlaylistId);
+            }
+        }
+        stderr: StdioCollector {
+            id: syncErr
+        }
+        onExited: root.syncInFlight = false
+    }
+}

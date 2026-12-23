@@ -37,6 +37,14 @@ class FakeManager:
             Track(id="t1", name="One", artists=["A"], uri="spotify:track:t1")
         ]
         self.calls: list[tuple] = []
+        self.devices_result = [
+            {
+                "id": "dev-soloist",
+                "name": "Spm-Soloist",
+                "is_active": False,
+                "is_restricted": False,
+            }
+        ]
 
     def playlists(self):
         return self.playlists_result
@@ -49,11 +57,17 @@ class FakeManager:
         self.calls.append(("search", query, limit))
         return self.search_result
 
+    def devices(self):
+        return self.devices_result
+
     def play_track(self, track_ref, device_id=None):
         self.calls.append(("play_track", track_ref, device_id))
 
     def play_playlist_track(self, playlist_ref, track_ref, *, position=None, device_id=None):
-        self.calls.append(("play_playlist_track", playlist_ref, track_ref, position))
+        self.calls.append(("play_playlist_track", playlist_ref, track_ref, position, device_id))
+
+    def play_context(self, device_id, context_uri):
+        self.calls.append(("play_context", device_id, context_uri))
 
     def replace_tracks(self, ref, tracks):
         self.calls.append(("replace_tracks", ref, list(tracks)))
@@ -76,8 +90,13 @@ NOW_PLAYING = NowPlaying(
 
 
 class UnreachableSoloist:
+    name = "Spm-Soloist"
+
     def playback_state(self):
         return None
+
+    def is_logged_in(self):
+        return False
 
     def play(self, uri):
         raise AssertionError("must not use soloist")
@@ -217,7 +236,11 @@ def test_play_track_uses_soloist_when_reachable(tmp_path):
     soloist = ReachableSoloist()
     service = _service(tmp_path, soloist_device=soloist)
     result = service.play_track("spotify:track:t1")
-    assert result == {"uri": "spotify:track:t1", "backend": "soloist"}
+    assert result == {
+        "uri": "spotify:track:t1",
+        "backend": "soloist",
+        "device_id": None,
+    }
     assert soloist.played == ["spotify:track:t1"]
 
 
@@ -234,11 +257,13 @@ def test_play_track_falls_back_to_web_api(tmp_path):
         position=2,
     )
     assert result["backend"] == "web"
+    assert result["device_id"] == "dev-soloist"
     assert (
         "play_playlist_track",
         "p000000000000000000000",
         "spotify:track:t000000000000000000000",
         2,
+        "dev-soloist",
     ) in manager.calls
 
 
@@ -250,8 +275,43 @@ def test_play_playlist_context_uri(tmp_path):
         "playlist_id": "p000000000000000000000",
         "uri": "spotify:playlist:p000000000000000000000",
         "backend": "soloist",
+        "device_id": None,
     }
     assert soloist.played == ["spotify:playlist:p000000000000000000000"]
+
+
+def test_web_play_selects_active_device_before_idle(tmp_path):
+    manager = FakeManager()
+    manager.devices_result = [
+        {"id": "idle", "name": "Phone", "is_active": False, "is_restricted": False},
+        {"id": "busy", "name": "Desktop", "is_active": True, "is_restricted": False},
+    ]
+    service = _service(
+        tmp_path,
+        manager=manager,
+        soloist_device=UnreachableSoloist(),  # type: ignore[arg-type]
+    )
+    result = service.play_playlist("p000000000000000000000")
+    assert result["device_id"] == "busy"
+    assert ("play_context", "busy", "spotify:playlist:p000000000000000000000") in manager.calls
+
+
+def test_web_play_no_device_explains_soloist_login(tmp_path):
+    manager = FakeManager()
+    manager.devices_result = []
+    service = _service(
+        tmp_path,
+        manager=manager,
+        soloist_device=UnreachableSoloist(),  # type: ignore[arg-type]
+    )
+    try:
+        service.play_playlist("p000000000000000000000")
+    except Exception as exc:
+        message = str(exc)
+        assert "No active Spotify device found" in message
+        assert "waiting for login" in message
+    else:  # pragma: no cover
+        raise AssertionError("expected no-device error")
 
 
 def test_sync_rewrites_playlist_by_rating(tmp_path):

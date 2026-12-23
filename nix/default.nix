@@ -48,6 +48,15 @@ python3.pkgs.buildPythonApplication {
   # Tests require live Spotify credentials; skip in the Nix build.
   doCheck = false;
 
+  # Ship the Caelestia dashboard-tab QML assets + shell patch helper so
+  # downstream NixOS configs can inherit them instead of vendoring copies.
+  postInstall = ''
+    install -d $out/share/spotify-playlist-manager/caelestia/spotify
+    install -m 0644 ${../caelestia}/Spotify.qml $out/share/spotify-playlist-manager/caelestia/Spotify.qml
+    install -m 0644 ${../caelestia}/spotify/*.qml $out/share/spotify-playlist-manager/caelestia/spotify/
+    install -m 0644 ${../caelestia}/patch_shell.py $out/share/spotify-playlist-manager/caelestia/patch_shell.py
+  '';
+
   # Add librespot to PATH so the `stream` subcommand can find it.
   postFixup = ''
     wrapProgram $out/bin/spotify-playlist-manager \

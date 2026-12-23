@@ -29,6 +29,7 @@ import json
 from typing import Any, Mapping
 
 from .client import PlaylistManager
+from .errors import SpotifyPlaylistError
 from .models import NowPlaying, Playlist, Track
 from .ratings import Rating, RatingStore, apply_ratings, format_rating
 from .soloist import SoloistDevice
@@ -181,6 +182,49 @@ class UIService:
         }
 
     # -- playback ---------------------------------------------------------
+    def _no_device_message(self) -> str:
+        message = "No active Spotify device found."
+        try:
+            logged_in = self.soloist_device.is_logged_in()
+        except Exception:  # noqa: BLE001 - optional daemon/binary
+            logged_in = False
+        if not logged_in:
+            message += (
+                f" Soloist device '{self.soloist_device.name}' is waiting for "
+                "login — connect to it once from a Spotify app, or open "
+                "another Spotify client."
+            )
+        return message
+
+    def _web_device_id(self) -> str:
+        """Pick an active/preferred Spotify Connect device for Web API play.
+
+        Spotify's start-playback endpoint rejects calls with no active device.
+        Prefer the active device, then the configured Soloist device name, then
+        any unrestricted device so an idle-but-available client can be
+        transferred to instead of failing with 'no active device'.
+        """
+        devices = self.manager.devices()
+
+        def usable(device: Any) -> bool:
+            return (
+                isinstance(device, dict)
+                and bool(device.get("id"))
+                and not bool(device.get("is_restricted"))
+            )
+
+        for device in devices:
+            if usable(device) and device.get("is_active"):
+                return str(device["id"])
+        preferred = self.soloist_device.name
+        for device in devices:
+            if usable(device) and device.get("name") == preferred:
+                return str(device["id"])
+        for device in devices:
+            if usable(device):
+                return str(device["id"])
+        raise SpotifyPlaylistError(self._no_device_message())
+
     def play_track(
         self,
         track_ref: str,
@@ -190,28 +234,46 @@ class UIService:
     ) -> dict[str, Any]:
         uri = track_uri_from_ref(track_ref)
         backend = self.playback_backend()
+        device_id: str | None = None
         if isinstance(backend, SoloistBackend):
             # Soloist's ctl `play` accepts a single URI; playlist context is
             # only available through the Web API device controls.
             backend.play(uri)
             used = "soloist"
         else:
+            device_id = self._web_device_id()
             if playlist_ref:
                 self.manager.play_playlist_track(
-                    playlist_ref, uri, position=position
+                    playlist_ref,
+                    uri,
+                    position=position,
+                    device_id=device_id,
                 )
             else:
-                self.manager.play_track(uri)
+                self.manager.play_track(uri, device_id=device_id)
             used = "web"
-        return {"uri": uri, "backend": used}
+        return {"uri": uri, "backend": used, "device_id": device_id}
 
     def play_playlist(self, ref: str) -> dict[str, Any]:
         playlist_id = playlist_id_from_ref(ref)
         uri = f"spotify:playlist:{playlist_id}"
         backend = self.playback_backend()
-        used = "soloist" if isinstance(backend, SoloistBackend) else "web"
-        backend.play(uri)
-        return {"playlist_id": playlist_id, "uri": uri, "backend": used}
+        if isinstance(backend, SoloistBackend):
+            backend.play(uri)
+            return {
+                "playlist_id": playlist_id,
+                "uri": uri,
+                "backend": "soloist",
+                "device_id": None,
+            }
+        device_id = self._web_device_id()
+        self.manager.play_context(device_id, uri)
+        return {
+            "playlist_id": playlist_id,
+            "uri": uri,
+            "backend": "web",
+            "device_id": device_id,
+        }
 
     # -- rating -----------------------------------------------------------
     def rate(

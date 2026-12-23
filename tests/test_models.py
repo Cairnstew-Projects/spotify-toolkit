@@ -119,3 +119,25 @@ class TestSerialization:
         assert data["name"] == "Test"
         assert data["tracks"] == [Track(id="t1", name="A", artists=["X"]).to_dict()]
         assert data["public"] is True
+
+def test_playlist_track_count_from_items_total_and_images() -> None:
+    playlist = Playlist.from_spotify(
+        {
+            "id": "p-1",
+            "name": "New shape",
+            "items": {"href": "https://api.spotify.com/v1/playlists/p-1/items", "total": 60},
+            "images": [
+                {"url": "https://img/small", "width": 64},
+                {"url": "https://img/medium", "width": 300},
+            ],
+        }
+    )
+    assert playlist.track_count == 60
+    assert playlist.image_url == "https://img/medium"
+
+
+def test_playlist_track_count_from_tracks_total() -> None:
+    playlist = Playlist.from_spotify(
+        {"id": "p-2", "name": "Old shape", "tracks": {"total": 12}}
+    )
+    assert playlist.track_count == 12

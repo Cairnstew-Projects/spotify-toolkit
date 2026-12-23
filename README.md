@@ -402,6 +402,14 @@ services.spotify-playlist-manager = {
 };
 ```
 
+- The package ships the Caelestia dashboard-tab assets and shell patch helper
+  under `$out/share/spotify-playlist-manager/caelestia/` (`Spotify.qml`,
+  `spotify/*.qml`, `patch_shell.py`) so downstream configs inherit them rather
+  than keeping copies.
+- Playback on the Web API picks an active device, or otherwise transfers to the
+  configured Soloist device / first available Connect device instead of
+  failing with "no active device". If Soloist is running but not paired yet,
+  connect to its device name (e.g. `Spm-Soloist`) once from a Spotify app.
 - The `spotify` wrapper (`nix/spotify-client.nix`) subcommands: `spotify`
   (start web UI), `spotify open [url]`, `spotify mpris …`, `spotify cli …`,
   `spotify soloist …`. The desktop entry launches the client replacement and

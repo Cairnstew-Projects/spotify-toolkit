@@ -137,13 +137,19 @@ class Playlist:
         owner_data = data.get("owner")
         if isinstance(owner_data, dict):
             owner = owner_data.get("display_name") or owner_data.get("id") or ""
-        raw_tracks = data.get("tracks")
         track_count = 0
-        if isinstance(raw_tracks, dict):
+        # Playlist objects historically exposed the total under `tracks.total`.
+        # `/me/playlists` now returns a simplified object with an `items` object
+        # ({href, total}) instead; accept both shapes.
+        for count_key in ("tracks", "items"):
+            raw = data.get(count_key)
+            if not isinstance(raw, dict) or "total" not in raw:
+                continue
             try:
-                track_count = max(0, int(raw_tracks.get("total") or 0))
+                track_count = max(0, int(raw.get("total") or 0))
             except (TypeError, ValueError):
                 track_count = 0
+            break
         loaded_tracks = tracks if tracks is not None else []
         return cls(
             id=data.get("id") or "",
