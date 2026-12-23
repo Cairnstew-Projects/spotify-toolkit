@@ -12,6 +12,7 @@ let
     ++ lib.optional (envFile != null) ''
       if [ -r ${lib.escapeShellArg envFile} ]; then
         set -a
+        # shellcheck disable=SC1090,SC1091
         . ${lib.escapeShellArg envFile}
         set +a
       fi
