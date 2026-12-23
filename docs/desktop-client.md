@@ -116,7 +116,9 @@ from services:
   **60 s while stopped** (`WEB_API_POLL_INTERVAL_FLOOR` /
   `WEB_API_IDLE_POLL_INTERVAL` in `mpris.py`). The first probe is quick so
   external playback shows promptly; local Soloist polling keeps the configured
-  interval.
+  interval. The `auto` wrapper still wakes every 5 s while stopped to re-probe
+  Soloist locally, but caches the stopped Web API result so `/me/player` itself
+  stays on the 60 s cadence.
 - **Shared rate-limit guard**: every manager created via
   `PlaylistManager.from_env()` / `from_credentials()` shares
   `$XDG_STATE_HOME/spotify-playlist-manager/rate-limit.json`

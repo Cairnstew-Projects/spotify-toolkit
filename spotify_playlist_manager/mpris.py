@@ -366,6 +366,8 @@ class AutoBackend:
             manager_factory=manager_factory,
         )
         self._last_probe = float(self._clock())
+        self._last_web_call: float | None = None
+        self._web_stopped = False
 
     @property
     def active_backend(self) -> PlaybackBackend:
@@ -381,6 +383,11 @@ class AutoBackend:
 
     @property
     def idle_poll_interval(self) -> float:
+        if isinstance(self._backend, WebApiBackend):
+            # Keep waking often enough to re-probe local Soloist even while
+            # the Web API fallback is stopped; now_playing() throttles the
+            # actual Web API calls to WEB_API_IDLE_POLL_INTERVAL.
+            return float(AUTO_REPROBE_INTERVAL)
         return float(getattr(self._backend, "idle_poll_interval", 0.0) or 0.0)
 
     def _maybe_switch(self, *, force: bool = False) -> bool:
@@ -406,7 +413,21 @@ class AutoBackend:
         return True
 
     def now_playing(self) -> NowPlaying | None:
-        self._maybe_switch()
+        if self._maybe_switch():
+            return self._backend.now_playing()
+        if isinstance(self._backend, WebApiBackend):
+            now = float(self._clock())
+            if (
+                self._last_web_call is not None
+                and self._web_stopped
+                and now - self._last_web_call < WEB_API_IDLE_POLL_INTERVAL
+            ):
+                # Cached Stopped: skip /me/player while we keep probing Soloist.
+                return None
+            result = self._backend.now_playing()
+            self._last_web_call = now
+            self._web_stopped = result is None
+            return result
         return self._backend.now_playing()
 
     def _control(self, name: str, *args: Any) -> Any:
@@ -882,11 +903,10 @@ class MprisBridge:
         """
         backend = self.controller.backend
         floor = float(getattr(backend, "poll_interval_floor", 0.0) or 0.0)
-        delay = max(self.interval, floor, 0.1)
         if playback_status == "Stopped":
             idle = float(getattr(backend, "idle_poll_interval", 0.0) or 0.0)
-            delay = max(delay, idle)
-        return delay
+            return max(self.interval, idle, 0.1)
+        return max(self.interval, floor, 0.1)
 
     async def run(self) -> None:
         try:

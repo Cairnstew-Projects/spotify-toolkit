@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from spotify_playlist_manager.mpris import (
+    AUTO_REPROBE_INTERVAL,
     NO_TRACK_ID,
     WEB_API_IDLE_POLL_INTERVAL,
     WEB_API_POLL_INTERVAL_FLOOR,
@@ -256,8 +257,12 @@ def test_auto_backend_upgrades_web_fallback_to_soloist(
     assert isinstance(backend.active_backend, WebApiBackend)
     assert backend.backend_name == "WebApiBackend"
     assert backend.poll_interval_floor == WEB_API_POLL_INTERVAL_FLOOR
-    assert backend.idle_poll_interval == WEB_API_IDLE_POLL_INTERVAL
+    assert backend.idle_poll_interval == AUTO_REPROBE_INTERVAL
     assert len(probes) == 1  # initial auto selection probe
+
+    bridge = MprisBridge(MprisController(backend), interval=1.0)
+    assert bridge.poll_interval("Playing") == WEB_API_POLL_INTERVAL_FLOOR
+    assert bridge.poll_interval("Stopped") == AUTO_REPROBE_INTERVAL
 
     # Inside the reprobe interval: no extra Soloist probe.
     assert backend.now_playing() is None
@@ -277,6 +282,49 @@ def test_auto_backend_upgrades_web_fallback_to_soloist(
     assert len(probes) == 2
     assert manager.now_playing.call_count == 1
     device.now_playing.assert_called_once_with()
+
+
+def test_auto_backend_throttles_stopped_web_api_while_probing_soloist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from spotify_playlist_manager import mpris as mpris_mod
+
+    device = MagicMock()
+    device.data_path = "/tmp/soloist"
+    manager = MagicMock()
+    manager.now_playing.return_value = None
+    probes: list[object] = []
+    monkeypatch.setattr(
+        mpris_mod,
+        "soloist_reachable",
+        lambda probe_device: probes.append(probe_device) or False,
+    )
+    now = [100.0]
+    backend = AutoBackend(
+        device,
+        manager_factory=lambda: manager,
+        reprobe_interval=AUTO_REPROBE_INTERVAL,
+        clock=lambda: now[0],
+    )
+    assert len(probes) == 1
+
+    assert backend.now_playing() is None
+    assert manager.now_playing.call_count == 1
+
+    # Woken to re-probe Soloist within the Web API idle window, but the
+    # stopped Web API result is cached: no extra /me/player calls.
+    now[0] = 104.0
+    assert backend.now_playing() is None
+    assert manager.now_playing.call_count == 1
+    now[0] = 105.0
+    assert backend.now_playing() is None
+    assert len(probes) == 2
+    assert manager.now_playing.call_count == 1
+
+    # Once the idle window expires, the Web API is checked again.
+    now[0] = 100.0 + WEB_API_IDLE_POLL_INTERVAL
+    assert backend.now_playing() is None
+    assert manager.now_playing.call_count == 2
 
 
 def test_auto_backend_control_probes_immediately(
