@@ -13,6 +13,7 @@ import sys
 import time
 
 from spotify_playlist_manager import PlaylistManager
+from spotify_playlist_manager.errors import SpotifyPlaylistError
 from spotify_playlist_manager.logging_config import (
     RedactionFilter,
     default_log_path,
@@ -796,11 +797,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return code
     except Exception as exc:
+        # Domain errors (rate-limit cooldown, missing playlist, ...) have
+        # self-explanatory messages; keep the console line clean and still log
+        # the structured error fields.  Unexpected exceptions keep exc_info.
         log_event(
             _CLI_LOG,
             f"error: {exc}",
             level="ERROR",
-            exc_info=True,
+            exc_info=not isinstance(exc, SpotifyPlaylistError),
             command=args.command,
             action=action,
             error_type=type(exc).__name__,
