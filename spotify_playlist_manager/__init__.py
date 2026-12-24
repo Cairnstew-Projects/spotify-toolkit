@@ -1,8 +1,8 @@
-"""Spotify Playlist Manager.
+"""Spotify Toolkit.
 
-A thin, friendly wrapper around the Spotify Web API that just needs your
-credentials and gives you easy functions/tools to read and manipulate
-playlists.
+A Python suite for Spotify: a friendly wrapper around the Web API for
+playlists/ratings/library reads, a local-first Soloist/MPRIS playback bridge,
+and the JSON desktop UI surface used by Caelestia.
 """
 
 from __future__ import annotations

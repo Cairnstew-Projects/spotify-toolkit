@@ -5,15 +5,22 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spotify-playlist-manager"
 version = "0.1.0"
-description = "A thin, friendly wrapper around the Spotify Web API for playlist manipulation."
+description = "Spotify playlist/library API, ratings, Soloist/MPRIS playback and Caelestia desktop integration."
 readme = "README.md"
 requires-python = ">=3.11"
+license = { text = "MIT" }
 dependencies = [
     "spotipy>=2.24",
     "python-dotenv>=1.0",
     "nicegui>=2.0",
     "dbus-next>=0.2.3",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Cairnstew-Projects/spotify-toolkit"
+Repository = "https://github.com/Cairnstew-Projects/spotify-toolkit"
+Documentation = "https://github.com/Cairnstew-Projects/spotify-toolkit/tree/master/docs"
+Issues = "https://github.com/Cairnstew-Projects/spotify-toolkit/issues"
 
 [project.scripts]
 spotify-playlist-manager = "spotify_playlist_manager.cli:main"

@@ -3,7 +3,7 @@
 # Provides the package on PATH and optional credential configuration.
 # Import from the flake:
 #
-#   inputs.spotify-playlist-manager.url = "github:Cairnstew/spotify-playlist-manager";
+#   inputs.spotify-playlist-manager.url = "github:Cairnstew-Projects/spotify-toolkit";
 #
 #   imports = [ inputs.spotify-playlist-manager.nixosModules.default ];
 #   my.services.spotify-playlist-manager.enable = true;
@@ -294,7 +294,7 @@ in
 
     # ── Web app (system service when user != null) ──────────────────────
     systemd.services.spotify-playlist-manager-web = lib.mkIf (cfg.web.enable && cfg.web.user != null) {
-      description = "Spotify Playlist Manager web app";
+      description = "Spotify toolkit web app";
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
@@ -310,7 +310,7 @@ in
 
     # ── Web app (user service by default) ───────────────────────────────
     systemd.user.services.spotify-playlist-manager-web = lib.mkIf (cfg.web.enable && cfg.web.user == null) {
-      description = "Spotify Playlist Manager web app";
+      description = "Spotify toolkit web app";
       wantedBy = [ "default.target" ];
       serviceConfig = {
         ExecStart = webExec;

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Cairnstew-Projects/opencode-ci/main/schema/opencode-ci.schema.json",
+  "gate": {
+    "onUsageError": "block",
+    "daily": {
+      "enable": true,
+      "soft": 3,
+      "hard": 5
+    },
+    "runDelta": {
+      "maxMonthlyPercent": 3,
+      "action": "warn"
+    }
+  },
+  "upstream": {
+    "enabled": true,
+    "mode": "propose",
+    "owners": [
+      "Cairnstew-Projects"
+    ],
+    "repos": [],
+    "deny": [],
+    "maxPerRun": 3,
+    "maxPerDay": 5,
+    "maxLinksPerIssue": 5,
+    "maxRestarts": 3,
+    "sensitive": "propose",
+    "fixUpstream": false,
+    "poll": {
+      "workflow": "opencode-ci.yml",
+      "ref": "",
+      "mode": "fix",
+      "maxLinks": 50
+    }
+  },
+  "failures": {
+    "excludeWorkflows": [
+      "opencode-failure-review.yml"
+    ]
+  }
+}

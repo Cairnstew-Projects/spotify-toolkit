@@ -1,0 +1,69 @@
+name: opencode scheduled
+
+# Explicit daily schedule for this repository's productive model work
+# (implement/feature, harden/verify and weekly docs). The schedule is visible
+# in this repository-owned file and calls the defaults router with fixed
+# explicit schedule-group/mode inputs; the event caller opencode-ci.yml has no crons.
+# See opencode-ci docs/runbook.md for the explicit-schedule allowlist.
+
+on:
+  schedule:
+    - cron: "13 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+  id-token: write
+
+concurrency:
+  group: opencode-scheduled
+  cancel-in-progress: false
+
+jobs:
+  opencode:
+    uses: Cairnstew-Projects/opencode-ci/.github/workflows/opencode-defaults.yml@main
+    secrets: inherit
+    with:
+      schedule-group: day
+      mode: apply
+      enable-implement: true
+      implement-template: "feature"
+      oidc-client-id: "sk_f59bb5b6-8a53-4604-86f1-79016403ee75"
+      pr-oidc-client-id: "sk_f59bb5b6-8a53-4604-86f1-79016403ee75"
+      pr-environment: "pr-review"
+      setup-python: "3.12"
+      setup: |
+        python -m pip install --upgrade pip
+        python -m pip install -e '.[dev]'
+      checks: |
+        python -m pytest -q
+      add-paths: |
+        spotify_playlist_manager
+        caelestia
+        tests
+        docs
+        scripts
+        nix
+        examples
+        cli.py
+        flake.nix
+        flake.lock
+        pyproject.toml
+        README.md
+        AGENTS.md
+        CONTRIBUTING.md
+        LICENSE
+        .env.example
+        .gitignore
+      context: |
+        README.md
+        AGENTS.md
+        pyproject.toml
+        docs/architecture.md
+        docs/desktop-client.md
+      harden-anchor: "2026-12-24"
+      docs-cadence: weekly
+      docs-day: Thursday

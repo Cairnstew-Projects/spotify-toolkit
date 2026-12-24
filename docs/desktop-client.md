@@ -1,8 +1,10 @@
 # Desktop client, Caelestia tab & API budget
 
-This document covers the desktop-facing side of `spotify-playlist-manager`:
+This document covers the desktop-facing side of `spotify-toolkit` (the
+package and CLI remain named `spotify-playlist-manager` for compatibility):
 the Caelestia dashboard tab, MPRIS bridge, Soloist playback, the Spotify
-volume bar, and how the stack keeps Spotify Web API traffic small.
+volume bar, and how the stack keeps Spotify Web API traffic small. See
+[Architecture](architecture.md) for the component map and data-source split.
 
 ## Components at a glance
 

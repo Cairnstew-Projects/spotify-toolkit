@@ -2,7 +2,7 @@
 #
 # Installs the playlist manager / Soloist client replacement for a user:
 #
-#   inputs.spotify-playlist-manager.url = "github:Cairnstew/spotify-playlist-manager";
+#   inputs.spotify-playlist-manager.url = "github:Cairnstew-Projects/spotify-toolkit";
 #
 #   imports = [ inputs.spotify-playlist-manager.homeManagerModules.default ];
 #   services.spotify-playlist-manager = {
@@ -391,7 +391,7 @@ in
 
       systemd.user.services.spotify-playlist-manager-web = lib.mkIf cfg.web.enable {
         Unit = {
-          Description = "Spotify Playlist Manager web UI";
+          Description = "Spotify toolkit web UI";
           After = [ "network-online.target" ];
           Wants = [ "network-online.target" ];
         };
@@ -409,7 +409,7 @@ in
 
       systemd.user.services.spotify-playlist-manager-mpris = lib.mkIf cfg.mpris.enable {
         Unit = {
-          Description = "Spotify Playlist Manager MPRIS bridge";
+          Description = "Spotify toolkit MPRIS bridge";
           After = [ "spotify-soloist.service" "graphical-session.target" ];
         };
         Service = {

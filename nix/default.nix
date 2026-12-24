@@ -64,8 +64,8 @@ python3.pkgs.buildPythonApplication {
   '';
 
   meta = with lib; {
-    description = "A thin, friendly wrapper around the Spotify Web API for playlist manipulation.";
-    homepage = "https://github.com/Cairnstew/spotify-playlist-manager";
+    description = "Spotify toolkit: playlist/library API, ratings, Soloist/MPRIS playback and Caelestia desktop assets.";
+    homepage = "https://github.com/Cairnstew-Projects/spotify-toolkit";
     license = licenses.mit;
     maintainers = [ ];
     mainProgram = "spotify-playlist-manager";

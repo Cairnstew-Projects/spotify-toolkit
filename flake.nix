@@ -1,5 +1,5 @@
 {
-  description = "Spotify Playlist Manager — package, module, and dev environment";
+  description = "Spotify Toolkit — playlist/library API, Soloist/MPRIS playback, Caelestia tab, and Nix modules";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -32,7 +32,7 @@
       # ── NixOS Module ──────────────────────────────────────────────────────
       # Import in your NixOS config:
       #
-      #   inputs.spotify-playlist-manager.url = "github:Cairnstew/spotify-playlist-manager";
+      #   inputs.spotify-playlist-manager.url = "github:Cairnstew-Projects/spotify-toolkit";
       #
       #   imports = [ inputs.spotify-playlist-manager.nixosModules.default ];
       #   services.spotify-playlist-manager.enable = true;
@@ -42,7 +42,7 @@
       # ── Home Manager Module ───────────────────────────────────────────────
       # Import in a Home Manager config:
       #
-      #   inputs.spotify-playlist-manager.url = "github:Cairnstew/spotify-playlist-manager";
+      #   inputs.spotify-playlist-manager.url = "github:Cairnstew-Projects/spotify-toolkit";
       #
       #   imports = [ inputs.spotify-playlist-manager.homeManagerModules.default ];
       #   services.spotify-playlist-manager = {

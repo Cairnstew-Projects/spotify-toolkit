@@ -19,6 +19,7 @@ dist/
 .coverage
 htmlcov/
 test-cache.json
+.opencode-ci/
 
 # Nix / direnv
 result

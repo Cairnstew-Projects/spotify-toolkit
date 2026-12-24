@@ -1,16 +1,41 @@
-# Spotify Playlist Manager
+# Spotify Toolkit
 
-A thin, friendly wrapper around the [Spotify Web API](https://developer.spotify.com/documentation/web-api)
-focused on **playlist management**. It just needs your credentials, then gives
-you small, readable functions to read, create, edit, and delete playlists —
-without touching raw API endpoints, pagination, or token refresh yourself.
+`spotify-toolkit` is a Spotify playlist, ratings, playback and desktop
+integration toolkit. It combines:
+
+- a thin, friendly Python wrapper + CLI around the [Spotify Web API](https://developer.spotify.com/documentation/web-api)
+  for playlist/track editing, search, export, ratings and votes;
+- a **local-first playback bridge** for [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist/)
+  and MPRIS (now-playing, queue lookahead, transport/volume/shuffle controls)
+  used by Caelestia and other desktop shells;
+- a JSON `ui` command surface, Caelestia dashboard-tab QML assets, smart
+  shuffle modes and a NiceGUI rating web app;
+- a Nix flake: package, NixOS module, Home Manager module, `spotify` client
+  wrapper and Caelestia asset copy.
+
+The repository was renamed from `spotify-playlist-manager`; the Python
+distribution, console scripts (`spotify-playlist-manager`), Nix options
+(`services.spotify-playlist-manager`), systemd units and XDG state/cache
+directories intentionally keep the old name for compatibility.
+
+## Documentation
+
+- [Architecture](docs/architecture.md) — components, local-first playback vs
+  cached Web API library split, state/cache paths, Nix outputs and automation.
+- [Desktop client, Caelestia tab & API budget](docs/desktop-client.md) — the
+  dashboard tab, MPRIS/Soloist backends, request accounting, logging and
+  troubleshooting.
+- [Contributing](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) — development
+  checks, design rules and automation guidance.
 
 ## Why this exists
 
 The Spotify Web API is powerful but fiddly: three auth flows, token caches,
 100-track call limits, five different ways to spell a track ID, nested JSON
-everywhere. This package is a *foundation* for projects that expand on
-playlist management — **your** logic on top, this wrapper underneath.
+everywhere. On top of that, desktop shells want local playback state without
+burning the personal API quota. This project gives you a tested foundation for
+both: `PlaylistManager` for the API, and Soloist/MPRIS + cached `LibraryService`
+reads for the desktop layer.
 
 ## Features
 
@@ -24,11 +49,19 @@ playlist management — **your** logic on top, this wrapper underneath.
 - **Easy track operations** — add (with automatic 100-track chunking),
   remove, replace, reorder, and move-up/move-down/move-to-top/bottom — all by
   index or by any track reference, plus search and single-track resolution.
-- **Typed models** — `Playlist`, `Track`, and `NowPlaying` dataclasses with
-  sensible `__str__` output and `from_spotify()` conversions.
-- **Batteries included** — a tiny CLI (`cli.py`), a Nix dev shell, and a
-  live-verification script (`scripts/verify_moves_live.py`) that exercises
-  the reorder math against real Spotify before you trust it.
+- **Typed models** — `Playlist`, `Track`, `NowPlaying` and `PlaybackContext`
+  dataclasses with `from_spotify()` / `from_dict()` / `to_dict()` helpers.
+- **Local-first playback & desktop integration** — Soloist `ctl`/WebSocket
+  backend when reachable, MPRIS D-Bus bridge, Caelestia dashboard tab, local
+  artwork cache and JSON `ui` commands.
+- **Ratings & smart shuffle** — atomic JSON rating history/averages, playlist
+  sync by rating, NiceGUI web app and rating-weighted `smart`/`smart_recs`
+  shuffle plans queued through Soloist.
+- **API-quota guardrails** — shared rate-limit cooldown state, fail-fast
+  `RateLimitCooldownError`, stale-cache fallback and 30 min/6 h/5 min library
+  response caches (`LibraryService`).
+- **Batteries included** — CLI, Nix dev shell, NixOS/Home Manager modules and
+  a live-verification script (`scripts/verify_moves_live.py`).
 
 ## Setup
 
@@ -40,6 +73,13 @@ Then:
 
 ```bash
 cp .env.example .env        # fill in SPOTIFY_CLIENT_ID etc.
+```
+
+To use the packaged CLI without a local checkout:
+
+```bash
+nix run github:Cairnstew-Projects/spotify-toolkit -- --help
+nix profile install github:Cairnstew-Projects/spotify-toolkit
 ```
 
 ### Nix (recommended here)
@@ -421,7 +461,7 @@ Soloist / the web UI / the MPRIS bridge as systemd user services, and can
 follow Caelestia's dynamic Material You palette:
 
 ```nix
-inputs.spotify-playlist-manager.url = "github:Cairnstew/spotify-playlist-manager";
+inputs.spotify-playlist-manager.url = "github:Cairnstew-Projects/spotify-toolkit";
 
 imports = [ inputs.spotify-playlist-manager.homeManagerModules.default ];
 
@@ -590,31 +630,38 @@ python cli.py stream transfer --name kitchen   # move playback to this device
 ```
 spotify_playlist_manager/
     auth.py      # authentication -> authenticated spotipy client
-    client.py    # PlaylistManager — the high-level facade
-    models.py    # Playlist, Track, NowPlaying, PlaybackContext (with to_dict() for JSON)
+    client.py    # PlaylistManager — the high-level facade + _ApiProxy logging/guard
+    models.py    # Playlist, Track, NowPlaying, PlaybackContext (from_spotify/from_dict/to_dict)
+    library.py   # LibraryService — cached Web API library reads (playlists/playlist/search/top tracks)
+    ui_cache.py  # atomic JSON response cache used by LibraryService
     export.py    # pull all playlists + tracks into JSON-ready structures
     live.py      # live playback watcher + playing-playlist identification
+    artwork.py   # local artwork cache (file:// URIs for Qt/MPRIS/Caelestia)
     player.py    # compatibility shim re-exporting live.py helpers
     votes.py     # local SQLite vote store + vote-based playlist ordering
     ratings.py   # atomic JSON rating history/average store + playlist sync
+    shuffle.py   # smart/smart_recs shuffle plans + queue-ahead coordinator
     webapp.py    # NiceGUI song-rating web app
     theme.py     # Caelestia/flat palette parsing + web CSS generation
     mpris.py     # MPRIS D-Bus bridge (Soloist / Web API backends)
+    soloist.py   # Spotify Soloist daemon/ctl wrapper + state conversion
     ui.py        # JSON desktop-UI command surface
     ui_state.py  # persisted last-used-playlist UI state
     logging_config.py  # structured JSON logging with redaction
     rate_limit.py      # 429/retry pacing guard (in-memory or shared file state)
     stream.py    # ConnectDevice (librespot) + Web-API playback control
-    soloist.py   # Spotify Soloist daemon/ctl wrapper + state conversion
     utils.py     # reference parsing + batching
     errors.py    # exception hierarchy
 caelestia/       # Caelestia dashboard tab QML assets + shell patch helper
-docs/            # desktop client guide + API budget documentation
+docs/            # architecture, desktop client guide, API budget and docs index
 tests/           # no-network unit tests
 cli.py           # small launcher -> spotify_playlist_manager.cli
 examples/        # runnable feature tour + in-memory fake Spotify client
-flake.nix        # Nix dev shell + packages
-nix/             # NixOS module, Home Manager module, package, and `spotify` custom-client wrapper
+scripts/         # live verification + local web UI helper
+nix/             # NixOS module, Home Manager module, package, and `spotify` wrapper
+flake.nix        # Nix dev shell, packages, NixOS/Home Manager modules
+.github/         # CI + opencode-ci / repo-connect workflows
+prompts/         # local opencode-ci prompt overrides
 pyproject.toml   # pip-installable package metadata
 ```
 
@@ -622,11 +669,9 @@ pyproject.toml   # pip-installable package metadata
 
 Because `PlaylistManager` wraps a plain `spotipy.Spotify` client, everything
 Spotify's API offers is reachable through `mgr.client` when you need to go
-beyond the friendly surface. Suggested next steps:
-
-- a sync runner (e.g. mirror a folder of playlists into an archive playlist)
-- higher-level operations like *merge two playlists* or *dedupe*
-- a schedule/daemon for recurring playlist updates
+beyond the friendly surface. For desktop UI/library reads, add methods to
+`LibraryService` instead of calling `PlaylistManager` directly so cache policy,
+refresh and stale fallback stay consistent.
 
 ## Tests
 
@@ -648,4 +693,4 @@ nix develop --command python examples/feature_tour.py --live
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
