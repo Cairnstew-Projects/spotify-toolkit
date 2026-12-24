@@ -417,7 +417,9 @@ Item {
 
         stdout: StdioCollector {
             onStreamFinished: {
-                const data = root._parse(text, playlistsErr.text);
+                if ((text || "").trim().length === 0)
+                    return;
+                const data = root._parse(text);
                 if (!data)
                     return;
                 root.errorMessage = "";
@@ -433,8 +435,16 @@ Item {
         }
         stderr: StdioCollector {
             id: playlistsErr
+            onStreamFinished: {
+                if ((text || "").trim().length > 0)
+                    root._setErrorFrom(text);
+            }
         }
-        onExited: root.loadingPlaylists = false
+        onExited: code => {
+            root.loadingPlaylists = false;
+            if (code !== 0 && root.errorMessage === "")
+                root._setErrorFrom(playlistsErr.text);
+        }
     }
 
     Process {
@@ -442,7 +452,9 @@ Item {
 
         stdout: StdioCollector {
             onStreamFinished: {
-                const data = root._parse(text, playlistErr.text);
+                if ((text || "").trim().length === 0)
+                    return;
+                const data = root._parse(text);
                 if (!data)
                     return;
                 root.errorMessage = "";
@@ -463,8 +475,16 @@ Item {
         }
         stderr: StdioCollector {
             id: playlistErr
+            onStreamFinished: {
+                if ((text || "").trim().length > 0)
+                    root._setErrorFrom(text);
+            }
         }
-        onExited: root.loadingPlaylist = false
+        onExited: code => {
+            root.loadingPlaylist = false;
+            if (code !== 0 && root.errorMessage === "")
+                root._setErrorFrom(playlistErr.text);
+        }
     }
 
     Process {
@@ -474,7 +494,9 @@ Item {
 
         stdout: StdioCollector {
             onStreamFinished: {
-                const data = root._parse(text, searchErr.text);
+                if ((text || "").trim().length === 0)
+                    return;
+                const data = root._parse(text);
                 if (!data)
                     return;
                 if (searchProc.requested !== root.searchQuery)
@@ -486,8 +508,16 @@ Item {
         }
         stderr: StdioCollector {
             id: searchErr
+            onStreamFinished: {
+                if ((text || "").trim().length > 0)
+                    root._setErrorFrom(text);
+            }
         }
-        onExited: root.loadingSearch = false
+        onExited: code => {
+            root.loadingSearch = false;
+            if (code !== 0 && root.errorMessage === "")
+                root._setErrorFrom(searchErr.text);
+        }
     }
 
     Process {
