@@ -300,11 +300,13 @@ class UIService:
             )
         return payload
 
-    def search(self, query: str, limit: int = 20) -> dict[str, Any]:
+    def search(
+        self, query: str, limit: int = 20, *, refresh: bool = False
+    ) -> dict[str, Any]:
         text = query.strip()
         tracks: list[Track] = []
         if text:
-            tracks = self.library.search(text, limit=limit).value
+            tracks = self.library.search(text, limit=limit, refresh=refresh).value
         log_event(
             _UI_LOG,
             "ui.search",
@@ -863,6 +865,11 @@ def add_parser(subparsers: Any) -> Any:
     p = ui.add_parser("search", help="search Spotify for tracks")
     p.add_argument("query")
     p.add_argument("--limit", type=int, default=20)
+    p.add_argument(
+        "--refresh",
+        action="store_true",
+        help="ignore the cached search results and query Spotify",
+    )
     p.set_defaults(func=cmd_ui, needs_manager=False)
 
     p = ui.add_parser("play", help="play a track (optionally in playlist context)")
@@ -1046,7 +1053,11 @@ def cmd_ui(mgr: PlaylistManager | None, args: Any) -> None:
             args.playlist, refresh=bool(getattr(args, "refresh", False))
         )
     elif action == "search":
-        payload = service.search(args.query, limit=args.limit)
+        payload = service.search(
+            args.query,
+            limit=args.limit,
+            refresh=bool(getattr(args, "refresh", False)),
+        )
     elif action == "play":
         payload = service.play_track(
             args.track,

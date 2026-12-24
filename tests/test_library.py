@@ -225,12 +225,15 @@ def test_search_cache_is_optional_and_blank_queries_do_not_hit_api(tmp_path):
     second = service.search("instant crush", limit=5)
     assert second.source == "cache"
     assert [track.id for track in second.value] == ["s1"]
+    refreshed = service.search("instant crush", limit=5, refresh=True)
+    assert refreshed.source == "api"
     assert [call for call in manager.calls if call[0] == "search"] == [
-        ("search", "instant crush", 5)
+        ("search", "instant crush", 5),
+        ("search", "instant crush", 5),
     ]
     blank = service.search("   ", limit=5)
     assert blank.value == []
-    assert len([call for call in manager.calls if call[0] == "search"]) == 1
+    assert len([call for call in manager.calls if call[0] == "search"]) == 2
 
     uncached_manager = FakeManager()
     uncached = LibraryService(

@@ -198,7 +198,7 @@ Item {
         playlistProc.running = true;
     }
 
-    function search(query) {
+    function search(query, refresh) {
         const q = query.trim();
         root.searchQuery = q;
         if (!q) {
@@ -209,11 +209,14 @@ Item {
             searchProc.running = false;
             searchProc.requested = "";
         }
-        root._log("ui search " + q);
+        root._log("ui search " + q + (refresh ? " --refresh" : ""));
         root.loadingSearch = true;
         root.errorMessage = "";
         searchProc.requested = q;
-        searchProc.command = [root.command, "ui", "search", q, "--limit", "40"];
+        const args = [root.command, "ui", "search", q, "--limit", "40"];
+        if (refresh)
+            args.push("--refresh");
+        searchProc.command = args;
         searchProc.running = true;
     }
 
@@ -312,7 +315,7 @@ Item {
         if (root.selectedPlaylistId)
             root.loadPlaylist(root.selectedPlaylistId, refresh);
         if (root.searchQuery.trim().length > 0)
-            root.search(root.searchQuery);
+            root.search(root.searchQuery, refresh);
     }
 
     // -- playback --------------------------------------------------------
