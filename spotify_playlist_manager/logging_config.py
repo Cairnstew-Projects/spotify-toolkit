@@ -19,6 +19,7 @@ Loggers
 ``spotify_playlist_manager.ui``       desktop JSON ``ui`` commands
 ``spotify_playlist_manager.ui_state`` persisted desktop-UI state
 ``spotify_playlist_manager.ui_cache`` cached desktop-UI API responses
+``spotify_playlist_manager.library`` cached Web API library reads (playlists/top tracks)
 ``spotify_playlist_manager.cli``      CLI command start/finish/errors
 ``spotify_playlist_manager.webapp``   NiceGUI web app lifecycle and actions
 ``spotify_playlist_manager.ratings``  rating store + playlist sync

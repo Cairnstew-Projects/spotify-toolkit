@@ -141,6 +141,33 @@ class Track:
             "image_url": self.image_url,
         }
 
+    @classmethod
+    def from_dict(cls, data: Any) -> "Track":
+        """Build a track from the tolerant ``to_dict``/UI payload shape."""
+        if not isinstance(data, dict):
+            data = {}
+        raw_artists = data.get("artists") or []
+        if isinstance(raw_artists, str):
+            artists = [raw_artists] if raw_artists else []
+        elif isinstance(raw_artists, list):
+            artists = [str(artist) for artist in raw_artists if artist]
+        else:
+            artists = []
+        try:
+            duration_ms = max(0, int(data.get("duration_ms") or 0))
+        except (TypeError, ValueError):
+            duration_ms = 0
+        raw_image = data.get("image_url")
+        return cls(
+            id=str(data.get("id") or data.get("track_id") or ""),
+            name=str(data.get("name") or ""),
+            artists=artists,
+            album=str(data.get("album") or ""),
+            uri=str(data.get("uri") or ""),
+            duration_ms=duration_ms,
+            image_url=raw_image if isinstance(raw_image, str) else "",
+        )
+
     def __str__(self) -> str:
         artists = ", ".join(self.artists)
         return f"{self.name} — {artists}" if artists else self.name
@@ -208,6 +235,39 @@ class Playlist:
             "track_count": self.track_count,
             "tracks": [track.to_dict() for track in self.tracks],
         }
+
+    @classmethod
+    def from_dict(
+        cls, data: Any, tracks: list[Track] | None = None
+    ) -> "Playlist":
+        """Reconstruct a playlist from the tolerant ``to_dict`` shape."""
+        if not isinstance(data, dict):
+            data = {}
+        loaded_tracks = tracks
+        if loaded_tracks is None:
+            raw_tracks = data.get("tracks") or []
+            loaded_tracks = [
+                Track.from_dict(item) for item in raw_tracks if isinstance(item, dict)
+            ]
+        try:
+            track_count = max(0, int(data.get("track_count") or 0))
+        except (TypeError, ValueError):
+            track_count = 0
+        playlist = cls(
+            id=str(data.get("id") or ""),
+            name=str(data.get("name") or ""),
+            uri=str(data.get("uri") or ""),
+            description=str(data.get("description") or ""),
+            owner=str(data.get("owner") or ""),
+            public=bool(data.get("public", True)),
+            tracks=list(loaded_tracks),
+            snapshot_id=str(data.get("snapshot_id") or ""),
+            image_url=str(data.get("image_url") or ""),
+            track_count=track_count,
+        )
+        if not playlist.track_count:
+            playlist.track_count = len(playlist.tracks)
+        return playlist
 
     def __str__(self) -> str:
         return f"{self.name} ({self.id})"

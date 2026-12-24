@@ -711,3 +711,89 @@ def test_cli_ui_rate_requires_track(capsys):
     captured = capsys.readouterr()
     assert "error:" in captured.err
     assert "--track-json" in captured.err
+
+
+class TopTracksManager(FakeManager):
+    def __init__(self) -> None:
+        super().__init__()
+        self.playlist_calls = 0
+        self.top_track_calls = 0
+        self.fail_playlists = False
+        outer = self
+
+        class _Client:
+            def current_user_top_tracks(self, limit=50, time_range="medium_term"):
+                outer.top_track_calls += 1
+                return {
+                    "items": [
+                        {
+                            "id": "t9",
+                            "type": "track",
+                            "name": "Top Nine",
+                            "uri": "spotify:track:t9",
+                        }
+                    ]
+                }
+
+        self.client = _Client()
+
+    def playlist(self, ref, fetch_tracks=False):
+        self.playlist_calls += 1
+        if self.fail_playlists:
+            raise RuntimeError("must read cached playlist")
+        return super().playlist(ref, fetch_tracks)
+
+
+def test_smart_shuffle_uses_cached_playlist_and_top_tracks(tmp_path):
+    manager = TopTracksManager()
+    soloist = ShuffleSoloist(shuffle=False)
+    service = _service(
+        tmp_path,
+        manager=manager,
+        soloist_device=soloist,
+        cache_ttl=3600,
+        top_tracks_ttl=3600,
+    )
+    seeded = service.playlist("p1")
+    assert [track["id"] for track in seeded["tracks"]] == ["t1", "t2"]
+    assert manager.playlist_calls == 1
+
+    manager.fail_playlists = True
+    first = service.shuffle("smart_recs")
+    assert first["mode"] == "smart_recs"
+    assert first["recommendation_count"] == 1
+    assert manager.playlist_calls == 1
+    assert manager.top_track_calls == 1
+
+    second = service.shuffle("smart_recs")
+    assert second["mode"] == "smart_recs"
+    assert manager.playlist_calls == 1
+    assert manager.top_track_calls == 1
+
+
+def test_sync_updates_cached_playlist_order(tmp_path):
+    class CountingManager(FakeManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.playlist_calls = 0
+
+        def playlist(self, ref, fetch_tracks=False):
+            self.playlist_calls += 1
+            return super().playlist(ref, fetch_tracks)
+
+    manager = CountingManager()
+    service = _service(tmp_path, manager=manager, cache_ttl=3600)
+    first = service.playlist("p1")
+    assert [track["id"] for track in first["tracks"]] == ["t1", "t2"]
+    assert manager.playlist_calls == 1
+
+    service.store.set_rating(
+        Track(id="t2", name="Two", artists=["B"], uri="spotify:track:t2"), 9
+    )
+    result = service.sync("p1")
+    assert result["changed"] is True
+
+    cached = service.playlist("p1")
+    assert [track["id"] for track in cached["tracks"]] == ["t2", "t1"]
+    assert cached["tracks"][0]["rating"] == 9.0
+    assert manager.playlist_calls == 1

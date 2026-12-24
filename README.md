@@ -344,13 +344,17 @@ live in `$XDG_STATE_HOME/spotify-playlist-manager/shuffle-plan.json`; the long
 running MPRIS service keeps one track queued ahead with `soloist ctl
 add-to-queue` as tracks change, so the playlist context is preserved.
 
-`ui playlists` and `ui playlist` cache their JSON responses for 30 minutes in
+Web API library reads go through `LibraryService`
+(`spotify_playlist_manager/library.py`): `ui playlists` and `ui playlist` cache
+their JSON responses for 30 minutes in
 `$XDG_CACHE_HOME/spotify-playlist-manager/ui-cache.json` (override
-`SPM_UI_CACHE_PATH`), so reopening the Caelestia tab does not hit the Spotify API
-every time. Pass `--refresh` (the tab's refresh button does) to bypass the
+`SPM_UI_CACHE_PATH`), `smart_recs` top tracks cache for 6 hours, and search
+caches for 5 minutes, so reopening the Caelestia tab does not hit the Spotify
+API every time. Pass `--refresh` (the tab's refresh button does) to bypass the
 freshness check; if the API is rate-limited or fails, the command returns the
-stale cached payload instead of hanging. Long 429 cooldowns fail fast with the
-retry time rather than blocking the UI process.
+stale cached payload instead of hanging. `smart`/`smart_recs` shuffle and
+`ui sync` reuse/update the same cache, and long 429 cooldowns fail fast with
+the retry time rather than blocking the UI process.
 
 ### Structured logging
 

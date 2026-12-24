@@ -322,19 +322,34 @@ HTTP/2 image responses; `ui now` likewise returns the current track's local
 `backend.artFor(...)`, which batches `ui artwork` calls and only binds local
 `file://` sources to QML `Image` elements.
 
-### UI response cache
+### Data sources and caching
 
-`ui playlists` and `ui playlist <ref>` store successful JSON responses for 30
-minutes in `$XDG_CACHE_HOME/spotify-playlist-manager/ui-cache.json` (override
-`SPM_UI_CACHE_PATH`, entries capped at 64). Reopening the Caelestia dashboard
-therefore serves local cache instead of spending Spotify API quota on every
-open. The tab's refresh button passes `--refresh` to bypass the freshness
-check. Ratings are re-applied from `ratings.json` on cache hits, and if a live
-fetch fails (including a 429) the command falls back to the stale cached
-response. The shared rate-limit guard also fails fast with
-`RateLimitCooldownError` when the wait exceeds 5 seconds (for example Spotify's
-multi-hour `QUOTA_EXCEEDED` window), so the UI shows the retry delay instead of
-hanging on “Loading playlists...”.
+Playback and now-playing data come from Soloist's local API when it is
+reachable (`mpris.SoloistBackend`, `ui now`, controls, volume, current
+playlist context, queue lookahead); those reads never spend Spotify Web API
+quota. The Web API is used only for library reads and playlist mutations, and
+all library reads go through `LibraryService`
+(`spotify_playlist_manager/library.py`):
+
+- `ui playlists` and `ui playlist <ref>` cache payloads for 30 minutes by
+  default in `$XDG_CACHE_HOME/spotify-playlist-manager/ui-cache.json`
+  (override `SPM_UI_CACHE_PATH`, entries capped at 64).
+- `top_tracks` (used by `smart_recs` shuffle) is cached for 6 hours.
+- `search` is cached for 5 minutes (`--refresh` bypasses; cache key includes
+  query and limit).
+- A failed fetch (including a 429 `RateLimitCooldownError`) falls back to the
+  stale cached payload; ratings are re-applied from `ratings.json` on cache
+  hits. `ui sync` updates the cached playlist track order after a successful
+  rewrite instead of leaving stale data.
+- Smart shuffle reads the playing playlist and top tracks through the same
+  cache, so applying a smart mode does not re-fetch the playlist or top tracks
+  each time.
+
+The tab's refresh button passes `--refresh` to bypass the freshness check. The
+shared rate-limit guard also fails fast with `RateLimitCooldownError` when the
+wait exceeds 5 seconds (for example Spotify's multi-hour `QUOTA_EXCEEDED`
+window), so the UI shows the retry delay instead of hanging on “Loading
+playlists...”.
 
 ## NixOS / Home Manager integration
 

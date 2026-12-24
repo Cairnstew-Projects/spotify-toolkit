@@ -1,13 +1,15 @@
-"""Persistent cache for desktop UI API responses.
+"""Persistent cache for desktop library/UI API responses.
 
 The Caelestia Spotify tab is destroyed and recreated whenever the dashboard is
 opened, and its QML backend calls ``ui playlists`` / ``ui playlist`` each time.
 Those commands hit the Spotify Web API, so simply opening the drawer used to
 spend API quota (and during a 429 cooldown the command could block for hours).
-This module caches the last successful JSON payloads on disk with a timestamp
-so the UI can render immediately and fall back to stale data while the API is
-cooling down.  Manual refresh passes ``refresh=True`` to bypass the freshness
-check; a failed refresh still falls back to the cached payload.
+This module is the generic atomic JSON store behind
+:class:`~spotify_playlist_manager.library.LibraryService`: it caches the last
+successful library payloads on disk with a timestamp so the UI can render
+immediately and fall back to stale data while the API is cooling down.
+Manual refresh passes ``refresh=True`` to bypass the freshness check; a failed
+refresh still falls back to the cached payload.
 
 Storage is a single atomic JSON document under the XDG cache directory,
 guarded by a sibling ``.lock`` file because the QML backend can run
@@ -130,6 +132,35 @@ class UICache:
             key=key,
             entries=len(entries),
         )
+
+    def delete(self, key: str) -> bool:
+        """Remove *key* from the cache; return whether it existed."""
+        try:
+            with self._locked():
+                entries = self._read_entries_unlocked()
+                existed = key in entries
+                if not existed:
+                    return False
+                del entries[key]
+                self._write_entries_unlocked(entries)
+        except OSError as exc:
+            log_event(
+                _LOG,
+                "ui_cache.write_failed",
+                level="WARNING",
+                path=str(self._path),
+                key=key,
+                error=str(exc),
+            )
+            return False
+        log_event(
+            _LOG,
+            "ui_cache.deleted",
+            level="DEBUG",
+            path=str(self._path),
+            key=key,
+        )
+        return True
 
     @contextmanager
     def _locked(self) -> Iterator[None]:

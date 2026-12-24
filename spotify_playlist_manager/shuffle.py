@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from .logging_config import log_event
 from .models import NowPlaying, Track
@@ -179,22 +179,37 @@ def collect_recommendations(
     *,
     exclude_ids: Iterable[str],
     limit: int = MAX_RECOMMENDATIONS,
+    top_tracks: Iterable[Track] | Callable[[], Iterable[Track]] | None = None,
 ) -> list[Track]:
     """Gather recommendations from the user's top tracks and high ratings.
 
     Spotify removed the public ``/recommendations`` endpoint (404 for this
     app), so "recommendations" here are tracks outside the playing playlist
     drawn from the user's own Spotify top tracks and songs they rated highly.
+
+    ``top_tracks`` lets callers pass a cached provider (for example
+    :meth:`~spotify_playlist_manager.library.LibraryService.top_tracks`) so
+    the Web API top-tracks endpoint is not hit on every smart-rec shuffle.
+    When omitted, the legacy direct ``manager.client`` call is used.
     """
     if limit <= 0:
         return []
     seen = {str(track_id) for track_id in exclude_ids if track_id}
-    top_tracks: list[Track] = []
+    candidates: list[Track] = []
     try:
-        payload = manager.client.current_user_top_tracks(
-            limit=50, time_range="medium_term"
-        )
-        items = payload.get("items", []) if isinstance(payload, dict) else []
+        if top_tracks is None:
+            payload = manager.client.current_user_top_tracks(
+                limit=50, time_range="medium_term"
+            )
+            items = payload.get("items", []) if isinstance(payload, dict) else []
+            candidates = [
+                Track.from_spotify(raw)
+                for raw in items
+                if isinstance(raw, dict)
+            ]
+        else:
+            source = top_tracks() if callable(top_tracks) else top_tracks
+            candidates = [track for track in source if isinstance(track, Track)]
     except Exception as exc:  # noqa: BLE001 - recommendations are best effort
         log_event(
             _SHUFFLE_LOG,
@@ -203,11 +218,8 @@ def collect_recommendations(
             error_type=type(exc).__name__,
             error=str(exc)[:300],
         )
-        items = []
-    for raw in items:
-        if not isinstance(raw, dict):
-            continue
-        track = Track.from_spotify(raw)
+    top_tracks_list: list[Track] = []
+    for track in candidates:
         if not track.id or track.id in seen:
             continue
         if not track.uri:
@@ -220,7 +232,7 @@ def collect_recommendations(
                 duration_ms=track.duration_ms,
                 image_url=track.image_url,
             )
-        top_tracks.append(track)
+        top_tracks_list.append(track)
         seen.add(track.id)
 
     rated_tracks: list[tuple[float, Track]] = []
@@ -244,10 +256,10 @@ def collect_recommendations(
     top_index = 0
     rated_index = 0
     while len(result) < limit and (
-        top_index < len(top_tracks) or rated_index < len(rated_tracks)
+        top_index < len(top_tracks_list) or rated_index < len(rated_tracks)
     ):
-        if top_index < len(top_tracks):
-            result.append(top_tracks[top_index])
+        if top_index < len(top_tracks_list):
+            result.append(top_tracks_list[top_index])
             top_index += 1
         if len(result) < limit and rated_index < len(rated_tracks):
             result.append(rated_tracks[rated_index][1])

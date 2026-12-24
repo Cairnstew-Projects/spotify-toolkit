@@ -36,6 +36,11 @@ from typing import Any, Iterable, Mapping
 from .artwork import ArtworkCache
 from .client import PlaylistManager
 from .errors import SpotifyPlaylistError
+from .library import (
+    DEFAULT_SEARCH_TTL,
+    DEFAULT_TOP_TRACKS_TTL,
+    LibraryService,
+)
 from .logging_config import log_event
 from .models import NowPlaying, Playlist, Track
 from .ratings import Rating, RatingStore, apply_ratings, format_rating
@@ -64,27 +69,7 @@ _UI_LOG = logging.getLogger("spotify_playlist_manager.ui")
 
 def _track_from_payload(data: Mapping[str, Any]) -> Track:
     """Build a :class:`Track` from a UI track payload (``to_dict`` shape)."""
-    raw_artists = data.get("artists") or []
-    if isinstance(raw_artists, str):
-        artists = [raw_artists] if raw_artists else []
-    elif isinstance(raw_artists, list):
-        artists = [str(artist) for artist in raw_artists if artist]
-    else:
-        artists = []
-    try:
-        duration_ms = max(0, int(data.get("duration_ms") or 0))
-    except (TypeError, ValueError):
-        duration_ms = 0
-    raw_image = data.get("image_url")
-    return Track(
-        id=str(data.get("id") or data.get("track_id") or ""),
-        name=str(data.get("name") or ""),
-        artists=artists,
-        album=str(data.get("album") or ""),
-        uri=str(data.get("uri") or ""),
-        duration_ms=duration_ms,
-        image_url=raw_image if isinstance(raw_image, str) else "",
-    )
+    return Track.from_dict(data)
 
 
 class UIService:
@@ -109,6 +94,9 @@ class UIService:
         artwork_cache: ArtworkCache | None = None,
         cache_path: str | os.PathLike[str] | None = None,
         cache_ttl: float = 1800.0,
+        top_tracks_ttl: float = DEFAULT_TOP_TRACKS_TTL,
+        search_ttl: float = DEFAULT_SEARCH_TTL,
+        library: LibraryService | None = None,
     ) -> None:
         self._flow = flow
         self._db = db
@@ -122,6 +110,9 @@ class UIService:
         self._artwork_cache = artwork_cache
         self._cache_path = cache_path
         self._cache_ttl = max(0.0, float(cache_ttl))
+        self._top_tracks_ttl = max(0.0, float(top_tracks_ttl))
+        self._search_ttl = max(0.0, float(search_ttl))
+        self._library = library
         self._state: UIStateStore | None = None
         self._shuffle_store: ShufflePlanStore | None = None
         self._cache: UICache | None = None
@@ -173,6 +164,19 @@ class UIService:
             self._cache = UICache(path=self._cache_path)
         return self._cache
 
+    @property
+    def library(self) -> LibraryService:
+        """Cached Web API library reads; the only source for library data."""
+        if self._library is None:
+            self._library = LibraryService(
+                self.manager,
+                cache=self.cache,
+                cache_ttl=self._cache_ttl,
+                top_tracks_ttl=self._top_tracks_ttl,
+                search_ttl=self._search_ttl,
+            )
+        return self._library
+
     def _remember_playlist(self, playlist_id: str | None) -> None:
         if playlist_id:
             self.state.set_last_playlist_id(playlist_id)
@@ -208,19 +212,6 @@ class UIService:
     def _track_payload(self, track: Track) -> dict[str, Any]:
         return self._apply_track_rating(track.to_dict())
 
-    def _cached_playlist_payload(
-        self, payload: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        result = dict(payload)
-        tracks = []
-        for raw in payload.get("tracks") or []:
-            if isinstance(raw, dict):
-                tracks.append(self._apply_track_rating(dict(raw)))
-            else:
-                tracks.append(raw)
-        result["tracks"] = tracks
-        return result
-
     def _playlist_payload(self, playlist: Playlist) -> dict[str, Any]:
         payload = playlist.to_dict()
         payload["tracks"] = []
@@ -238,118 +229,82 @@ class UIService:
 
     # -- reading ----------------------------------------------------------
     def playlists(self, *, refresh: bool = False) -> dict[str, Any]:
-        key = "playlists"
-        if not refresh:
-            cached, age = self.cache.lookup(key, max_age=self._cache_ttl)
-            if cached is not None:
-                payload = dict(cached)
-                payload["last_playlist_id"] = self.state.last_playlist_id
-                log_event(
-                    _UI_LOG,
-                    "ui.playlists_cache_hit",
-                    age_seconds=round(age, 1),
-                    playlist_count=len(payload.get("playlists") or []),
-                )
-                return payload
-        try:
-            playlists = self.manager.playlists()
-        except Exception as exc:
-            cached, age = self.cache.lookup(key)
-            if cached is not None:
-                payload = dict(cached)
-                payload["last_playlist_id"] = self.state.last_playlist_id
-                log_event(
-                    _UI_LOG,
-                    "ui.playlists_cache_fallback",
-                    level="WARNING",
-                    error_type=type(exc).__name__,
-                    error=str(exc)[:300],
-                    age_seconds=round(age, 1),
-                    playlist_count=len(payload.get("playlists") or []),
-                )
-                return payload
-            raise
+        result = self.library.playlists(refresh=refresh)
+        playlists = result.value
         last_id = self.state.last_playlist_id
         payload = {
             "playlists": [self._playlist_payload(item) for item in playlists],
             "last_playlist_id": last_id,
         }
-        self.cache.store(key, payload)
-        log_event(
-            _UI_LOG,
-            "ui.playlists_loaded",
-            level="DEBUG",
-            playlist_count=len(playlists),
-            last_playlist_id=last_id,
-        )
+        if result.source == "cache":
+            log_event(
+                _UI_LOG,
+                "ui.playlists_cache_hit",
+                age_seconds=round(result.age_seconds, 1),
+                playlist_count=len(playlists),
+            )
+        elif result.source == "stale":
+            log_event(
+                _UI_LOG,
+                "ui.playlists_cache_fallback",
+                level="WARNING",
+                error_type=result.error_type,
+                error=result.error,
+                age_seconds=round(result.age_seconds, 1),
+                playlist_count=len(playlists),
+            )
+        else:
+            log_event(
+                _UI_LOG,
+                "ui.playlists_loaded",
+                level="DEBUG",
+                playlist_count=len(playlists),
+                last_playlist_id=last_id,
+            )
         return payload
 
     def playlist(self, ref: str, *, refresh: bool = False) -> dict[str, Any]:
-        try:
-            cache_id = playlist_id_from_ref(ref)
-        except Exception:
-            cache_id = (ref or "").strip()
-        key = f"playlist:{cache_id}" if cache_id else ""
-        if key and not refresh:
-            cached, age = self.cache.lookup(key, max_age=self._cache_ttl)
-            if cached is not None:
-                payload = self._cached_playlist_payload(cached)
-                playlist_id = str(
-                    (payload.get("playlist") or {}).get("id") or cache_id
-                )
-                self._remember_playlist(playlist_id)
-                log_event(
-                    _UI_LOG,
-                    "ui.playlist_cache_hit",
-                    playlist_id=playlist_id,
-                    age_seconds=round(age, 1),
-                    track_count=len(payload.get("tracks") or []),
-                )
-                return payload
-        try:
-            playlist = self.manager.playlist(ref, fetch_tracks=True)
-        except Exception as exc:
-            if key:
-                cached, age = self.cache.lookup(key)
-                if cached is not None:
-                    payload = self._cached_playlist_payload(cached)
-                    playlist_id = str(
-                        (payload.get("playlist") or {}).get("id") or cache_id
-                    )
-                    self._remember_playlist(playlist_id)
-                    log_event(
-                        _UI_LOG,
-                        "ui.playlist_cache_fallback",
-                        level="WARNING",
-                        playlist_id=playlist_id,
-                        error_type=type(exc).__name__,
-                        error=str(exc)[:300],
-                        age_seconds=round(age, 1),
-                        track_count=len(payload.get("tracks") or []),
-                    )
-                    return payload
-            raise
+        result = self.library.playlist(ref, refresh=refresh)
+        playlist = result.value
         summary = self._playlist_payload(playlist)
         summary["track_count"] = len(playlist.tracks) or summary["track_count"]
         tracks = [self._track_payload(track) for track in playlist.tracks]
         self._remember_playlist(playlist.id)
         payload = {"playlist": summary, "tracks": tracks}
-        if key or playlist.id:
-            self.cache.store(key or f"playlist:{playlist.id}", payload)
-        log_event(
-            _UI_LOG,
-            "ui.playlist_loaded",
-            playlist_id=playlist.id,
-            playlist_name=playlist.name,
-            track_count=len(tracks),
-        )
+        if result.source == "cache":
+            log_event(
+                _UI_LOG,
+                "ui.playlist_cache_hit",
+                playlist_id=playlist.id,
+                age_seconds=round(result.age_seconds, 1),
+                track_count=len(tracks),
+            )
+        elif result.source == "stale":
+            log_event(
+                _UI_LOG,
+                "ui.playlist_cache_fallback",
+                level="WARNING",
+                playlist_id=playlist.id,
+                error_type=result.error_type,
+                error=result.error,
+                age_seconds=round(result.age_seconds, 1),
+                track_count=len(tracks),
+            )
+        else:
+            log_event(
+                _UI_LOG,
+                "ui.playlist_loaded",
+                playlist_id=playlist.id,
+                playlist_name=playlist.name,
+                track_count=len(tracks),
+            )
         return payload
 
     def search(self, query: str, limit: int = 20) -> dict[str, Any]:
         text = query.strip()
         tracks: list[Track] = []
         if text:
-            tracks = self.manager.search(text, limit=max(1, int(limit)))
+            tracks = self.library.search(text, limit=limit).value
         log_event(
             _UI_LOG,
             "ui.search",
@@ -459,7 +414,7 @@ class UIService:
             raise SpotifyPlaylistError(
                 "Smart shuffle requires a playlist to be playing"
             )
-        playlist = self.manager.playlist(playlist_id, fetch_tracks=True)
+        playlist = self.library.playlist(playlist_id).value
         tracks = playlist.tracks
         if not tracks:
             raise SpotifyPlaylistError(
@@ -490,6 +445,7 @@ class UIService:
                 self.store,
                 exclude_ids=exclude,
                 limit=rec_limit,
+                top_tracks=lambda: self.library.top_tracks(limit=50).value,
             )
         order = build_smart_order(
             tracks,
@@ -849,6 +805,8 @@ class UIService:
 
     def sync(self, ref: str, *, dry_run: bool = False) -> dict[str, Any]:
         result = apply_ratings(self.manager, self.store, ref, dry_run=dry_run)
+        if result.changed and not dry_run:
+            self.library.update_playlist_tracks(result.playlist_id, result.ordered)
         payload = {
             "playlist_id": result.playlist_id,
             "changed": result.changed,
