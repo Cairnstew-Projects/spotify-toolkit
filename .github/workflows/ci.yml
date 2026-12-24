@@ -68,7 +68,7 @@ jobs:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
       - name: Run offline test suite
-        run: nix develop --command pytest -q
+        run: nix develop --command python -m pytest -q
 
       - name: Build the package
         run: nix build .# --no-link

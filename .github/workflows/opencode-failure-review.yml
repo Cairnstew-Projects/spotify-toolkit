@@ -66,7 +66,7 @@ jobs:
     with:
       since: 24h
       # Keep in sync with this repository's opencode-ci.yml caller client id.
-      oidc-client-id: "sk_f59bb5b6-8a53-4604-86f1-79016403ee75"
+      oidc-client-id: "sk_0cb528f2-6f3a-4877-833e-9dbb5135a801"
       dry-run: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) || false }}
       triage: ${{ (github.event_name == 'workflow_dispatch' && inputs.triage) || (github.event_name != 'workflow_dispatch') }}
       repair: ${{ (github.event_name == 'workflow_dispatch' && inputs.repair) || (github.event_name != 'workflow_dispatch' && vars.OPENCODE_FAILURE_REPAIR == 'true') }}

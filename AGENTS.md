@@ -24,7 +24,7 @@ directories intentionally keep the old name for compatibility.
 ## Commands
 
 ```bash
-nix develop --command pytest -q                     # offline unit suite (fast)
+nix develop --command python -m pytest -q                     # offline unit suite (fast)
 nix develop --command python -m compileall -q spotify_playlist_manager
 nix build .# --no-link                              # package build
 nix run .# -- --help                                # CLI smoke

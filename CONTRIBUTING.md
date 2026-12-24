@@ -20,7 +20,7 @@ cp .env.example .env         # fill SPOTIFY_CLIENT_ID / redirect URI for live us
 ## Checks
 
 ```bash
-nix develop --command pytest -q
+nix develop --command python -m pytest -q
 nix develop --command python -m compileall -q spotify_playlist_manager
 nix build .# --no-link
 nix shell nixpkgs#actionlint --command actionlint

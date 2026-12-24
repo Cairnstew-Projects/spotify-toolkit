@@ -448,7 +448,7 @@ Soloist service so its bundled audio driver can open PipeWire on NixOS.
 
 ## Development
 
-- Offline tests: `PYTHONPATH=. nix develop --command pytest -q`.
+- Offline tests: `nix develop --command python -m pytest -q`.
 - Build package (including inherited Caelestia assets):
   `nix build .#default`.
 - QML assets are copied from `caelestia/` by `nix/default.nix`; downstream
