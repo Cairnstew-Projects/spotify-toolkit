@@ -42,6 +42,7 @@ from typing import Iterator
 import spotipy
 
 from .client import PlaylistManager
+from .errors import RateLimitCooldownError
 from .logging_config import log_event
 from .models import NowPlaying, Playlist
 from .rate_limit import retry_after_seconds
@@ -85,6 +86,18 @@ def _poll_now_playing(manager: PlaylistManager) -> tuple[NowPlaying | None, bool
             http_status=429,
             retry_after=retry_after,
             reason=reason,
+        )
+        return None, True
+    except RateLimitCooldownError as exc:
+        log_event(
+            _PLAYBACK_LOG,
+            "playback.quota_exceeded"
+            if exc.reason == "QUOTA_EXCEEDED"
+            else "playback.rate_limited",
+            http_status=429,
+            retry_after=round(exc.wait_seconds, 3),
+            reason=exc.reason or None,
+            cooldown=True,
         )
         return None, True
     except Exception as exc:

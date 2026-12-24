@@ -97,7 +97,7 @@ Item {
                     root.viewMode = "search";
                     searchDebounce.restart();
                 }
-                onRefreshRequested: backend.refreshAll()
+                onRefreshRequested: backend.refreshAll(true)
             }
 
             ColumnLayout {

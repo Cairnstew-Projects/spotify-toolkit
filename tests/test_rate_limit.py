@@ -15,8 +15,12 @@ import spotipy
 
 from spotify_playlist_manager import PlaylistManager
 from spotify_playlist_manager.client import _ApiProxy
+from spotify_playlist_manager.errors import RateLimitCooldownError
 from spotify_playlist_manager.models import NowPlaying
-from spotify_playlist_manager.player import blocks_until_change, watch_now_playing
+from spotify_playlist_manager.player import (
+    blocks_until_change,
+    watch_now_playing,
+)
 from spotify_playlist_manager.rate_limit import RateLimitGuard, retry_after_seconds
 
 
@@ -132,6 +136,24 @@ class TestBackoff:
         assert guard.cooldown_remaining > 0
         time.sleep(0.5)
         assert guard.cooldown_remaining == 0.0
+
+    def test_long_cooldown_fails_fast_instead_of_hanging(self) -> None:
+        guard = RateLimitGuard(max_wait=0.05)
+        guard.record_429(retry_after=3600, reason="QUOTA_EXCEEDED")
+        start = time.monotonic()
+        with pytest.raises(RateLimitCooldownError) as exc_info:
+            guard.acquire()
+        assert time.monotonic() - start < 0.5
+        assert exc_info.value.reason == "QUOTA_EXCEEDED"
+        assert "quota exhausted" in str(exc_info.value)
+        assert "retry in 60m" in str(exc_info.value)
+
+    def test_max_wait_none_keeps_blocking_behavior(self) -> None:
+        guard = RateLimitGuard(max_wait=None)
+        guard.record_429(retry_after=0.2)
+        start = time.monotonic()
+        guard.acquire()
+        assert time.monotonic() - start >= 0.1
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +317,18 @@ class TestProxyIntegration:
 # ---------------------------------------------------------------------------
 # player.py 429 resilience
 # ---------------------------------------------------------------------------
+
+
+def test_rate_limit_cooldown_is_treated_as_rate_limited_not_stopped() -> None:
+    from spotify_playlist_manager.live import _poll_now_playing
+
+    class CooldownManager:
+        def now_playing(self):
+            raise RateLimitCooldownError(3600, "QUOTA_EXCEEDED")
+
+    now, rate_limited = _poll_now_playing(CooldownManager())  # type: ignore[arg-type]
+    assert now is None
+    assert rate_limited is True
 
 
 def _sample_track(track_id: str = "t1", name: str = "Instant Crush") -> dict:

@@ -59,6 +59,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, TypeVar
 
+from .errors import RateLimitCooldownError
 from .logging_config import log_event
 
 try:  # POSIX advisory locking (Linux/macOS); no-op fallback elsewhere.
@@ -84,6 +85,10 @@ DEFAULT_WINDOW_SECONDS = 30.0
 # Retry-After header: 1s, 2s, 4s, … capped at 60s.
 DEFAULT_BASE_BACKOFF = 1.0
 DEFAULT_MAX_BACKOFF = 60.0
+# Short-lived CLI/UI commands must not sleep through a multi-hour quota
+# cooldown.  Waits up to this many seconds still block (short rate limits and
+# sliding-window pacing); longer cooldowns raise RateLimitCooldownError.
+DEFAULT_MAX_BLOCKING_WAIT = 5.0
 
 _RETRY_AFTER_HEADERS = ("Retry-After", "retry-after")
 
@@ -369,6 +374,11 @@ class RateLimitGuard:
         header.  Doubles on every consecutive 429.
     max_backoff:
         Cap on the exponential backoff.
+    max_wait:
+        Longest wait :meth:`acquire` will sleep through before raising
+        :class:`RateLimitCooldownError`.  ``None`` restores blocking
+        indefinitely.  Defaults to 5 seconds so a multi-hour
+        ``QUOTA_EXCEEDED`` cooldown fails fast instead of hanging a CLI/UI.
     state_path:
         Optional path to a JSON state file shared across processes.  When
         None (default), state is kept in memory for this guard/process only.
@@ -382,6 +392,7 @@ class RateLimitGuard:
         window_seconds: float = DEFAULT_WINDOW_SECONDS,
         base_backoff: float = DEFAULT_BASE_BACKOFF,
         max_backoff: float = DEFAULT_MAX_BACKOFF,
+        max_wait: float | None = DEFAULT_MAX_BLOCKING_WAIT,
         state_path: str | os.PathLike[str] | None = None,
     ) -> None:
         self._enabled = bool(enabled)
@@ -389,6 +400,9 @@ class RateLimitGuard:
         self._window_seconds = max(0.1, float(window_seconds))
         self._base_backoff = max(0.0, float(base_backoff))
         self._max_backoff = max(self._base_backoff, float(max_backoff))
+        self._max_wait = (
+            None if max_wait is None else max(0.0, float(max_wait))
+        )
         self._state_path = (
             Path(state_path).expanduser() if state_path is not None else None
         )
@@ -434,6 +448,10 @@ class RateLimitGuard:
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def max_wait(self) -> float | None:
+        return self._max_wait
 
     @property
     def requests_per_window(self) -> int:
@@ -487,11 +505,25 @@ class RateLimitGuard:
         logged_wait = False
         while True:
             now = time.time()
-            acquired, wait = self._store.transaction(
+            acquired, wait, reason = self._store.transaction(
                 lambda state: self._try_acquire(state, now)
             )
             if acquired:
                 return
+            if self._max_wait is not None and wait > self._max_wait:
+                log_event(
+                    _RATE_LIMIT_LOG,
+                    "rate_limit.fail_fast",
+                    level="INFO",
+                    wait_seconds=round(wait, 3),
+                    max_wait_seconds=self._max_wait,
+                    reason=reason or None,
+                    shared=self._state_path is not None,
+                    state_path=str(self._state_path) if self._state_path else None,
+                )
+                raise RateLimitCooldownError(
+                    wait, reason, max_wait=self._max_wait
+                )
             if not logged_wait:
                 log_event(
                     _RATE_LIMIT_LOG,
@@ -569,17 +601,17 @@ class RateLimitGuard:
 
     def _try_acquire(
         self, state: _RateLimitState, now: float
-    ) -> tuple[bool, float]:
-        """Claim one slot in *state*, or return ``(False, wait_seconds)``."""
+    ) -> tuple[bool, float, str]:
+        """Claim one slot in *state*, or return ``(False, wait, reason)``."""
         state.prune(now, self._window_seconds)
         if now < state.cooldown_until:
-            return False, state.cooldown_until - now
+            return False, state.cooldown_until - now, state.reason
         if len(state.timestamps) >= self._requests_per_window:
             # Window is full: wait until the oldest request rolls off.
             wait = self._window_seconds - (now - state.timestamps[0])
-            return False, wait
+            return False, wait, ""
         state.timestamps.append(now)
-        return True, 0.0
+        return True, 0.0, ""
 
     def __repr__(self) -> str:
         mode = f" shared={self._state_path}" if self._state_path else ""

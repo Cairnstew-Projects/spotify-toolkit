@@ -200,6 +200,8 @@ def _service(tmp_path, manager=None, **kwargs):
     store = kwargs.pop("store", None) or RatingStore(path=tmp_path / "ratings.json")
     kwargs.setdefault("state_path", tmp_path / "ui-state.json")
     kwargs.setdefault("shuffle_path", tmp_path / "shuffle-plan.json")
+    kwargs.setdefault("cache_path", tmp_path / "ui-cache.json")
+    kwargs.setdefault("cache_ttl", 0.0)
     kwargs.setdefault("artwork_cache", PassThroughArtworkCache())
     # Keep tests independent of a real Soloist binary/daemon on the host.
     kwargs.setdefault("soloist_device", UnreachableSoloist())
@@ -495,6 +497,65 @@ def test_now_localises_artwork_and_artwork_command_maps_urls(tmp_path):
     assert service.artwork([remote, "https://i.scdn.co/image/missing"]) == {
         "artwork": {remote: local, "https://i.scdn.co/image/missing": ""}
     }
+
+
+def test_cached_playlists_avoid_repeat_api_calls_and_fall_back_on_error(tmp_path):
+    class CountingManager(FakeManager):
+        def __init__(self):
+            super().__init__()
+            self.playlist_calls = 0
+
+        def playlists(self):
+            self.playlist_calls += 1
+            return super().playlists()
+
+    manager = CountingManager()
+    service = _service(tmp_path, manager=manager, cache_ttl=3600)
+    first = service.playlists()
+    service.playlist("p1")
+    assert manager.playlist_calls == 1
+    # A reopened service (shell tab recreated) serves the disk cache.
+    reopened = _service(
+        tmp_path,
+        manager=CountingManager(),
+        cache_ttl=3600,
+    )
+    assert reopened.playlists()["playlists"] == first["playlists"]
+    assert reopened.playlists()["last_playlist_id"] == "p1"
+    # Explicit refresh bypasses the fresh cache and hits the API again.
+    later = _service(tmp_path, manager=manager, cache_ttl=3600)
+    assert later.playlists(refresh=True)["last_playlist_id"] == "p1"
+    assert manager.playlist_calls == 2
+
+    class FailingManager(FakeManager):
+        def playlists(self):
+            raise RuntimeError("quota cooldown")
+
+    fallback = _service(tmp_path, manager=FailingManager(), cache_ttl=3600)
+    assert fallback.playlists(refresh=True)["playlists"][0]["id"] == "p1"
+
+
+def test_cached_playlist_refreshes_ratings_and_falls_back_on_error(tmp_path):
+    service = _service(tmp_path, cache_ttl=3600)
+    initial = service.playlist("p1")
+    assert initial["tracks"][0]["rating"] is None
+    service.store.set_rating(
+        Track(id="t1", name="One", artists=["A"], uri="spotify:track:t1"), 9
+    )
+
+    class FailingManager(FakeManager):
+        def playlist(self, ref, fetch_tracks=False):
+            raise RuntimeError("quota cooldown")
+
+    reopened = _service(
+        tmp_path,
+        manager=FailingManager(),
+        cache_ttl=3600,
+    )
+    cached = reopened.playlist("p1")
+    assert cached["tracks"][0]["id"] == "t1"
+    assert cached["tracks"][0]["rating"] == 9.0
+    assert cached["tracks"][1]["rating"] is None
 
 
 def test_now_includes_track_rating(tmp_path):

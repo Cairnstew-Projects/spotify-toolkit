@@ -56,12 +56,20 @@ Item {
         root.infoMessage = "";
     }
 
+    function _cleanError(stderrText) {
+        const lines = String(stderrText || "").trim().split("\n")
+            .filter(line => line.trim().length > 0 && !line.includes("spm.rate_limit"));
+        const last = lines.length ? lines[lines.length - 1] : "";
+        const cleaned = last.replace(/^.*?\berror:\s*/i, "").trim();
+        return cleaned || last.trim();
+    }
+
     function _parse(text, stderrText) {
         const raw = (text || "").trim();
         if (!raw) {
-            const detail = (stderrText || "").trim();
+            const detail = root._cleanError(stderrText);
             root.errorMessage = detail
-                ? detail.replace(/^error:\s*/i, "")
+                ? detail
                 : "Spotify backend returned no data";
             root._warn("backend request failed", detail || "no data");
             return null;
@@ -155,34 +163,38 @@ Item {
     }
 
     function _setErrorFrom(stderrText) {
-        const detail = (stderrText || "").trim();
-        root.errorMessage = detail
-            ? detail.replace(/^error:\s*/i, "")
-            : "Spotify backend request failed";
+        const detail = root._cleanError(stderrText);
+        root.errorMessage = detail || "Spotify backend request failed";
         root._warn("backend command failed", detail || "no error output");
     }
 
     // -- reading ---------------------------------------------------------
 
-    function loadPlaylists() {
+    function loadPlaylists(refresh) {
         if (playlistsProc.running)
             return;
-        root._log("ui playlists");
+        root._log("ui playlists" + (refresh ? " --refresh" : ""));
         root.loadingPlaylists = true;
         root.errorMessage = "";
-        playlistsProc.command = [root.command, "ui", "playlists"];
+        const args = [root.command, "ui", "playlists"];
+        if (refresh)
+            args.push("--refresh");
+        playlistsProc.command = args;
         playlistsProc.running = true;
     }
 
-    function loadPlaylist(id) {
+    function loadPlaylist(id, refresh) {
         if (!id || playlistProc.running)
             return;
-        root._log("ui playlist " + id);
+        root._log("ui playlist " + id + (refresh ? " --refresh" : ""));
         root.selectedPlaylistId = id;
         root.lastPlaylistId = id;
         root.loadingPlaylist = true;
         root.errorMessage = "";
-        playlistProc.command = [root.command, "ui", "playlist", id];
+        const args = [root.command, "ui", "playlist", id];
+        if (refresh)
+            args.push("--refresh");
+        playlistProc.command = args;
         playlistProc.running = true;
     }
 
@@ -292,13 +304,13 @@ Item {
         onTriggered: root._flushArtwork()
     }
 
-    function refreshAll() {
-        root._log("refresh all");
-        root.loadPlaylists();
+    function refreshAll(refresh) {
+        root._log("refresh all" + (refresh ? " (force)" : ""));
+        root.loadPlaylists(refresh);
         root.loadRatings();
         root.loadShuffleState();
         if (root.selectedPlaylistId)
-            root.loadPlaylist(root.selectedPlaylistId);
+            root.loadPlaylist(root.selectedPlaylistId, refresh);
         if (root.searchQuery.trim().length > 0)
             root.search(root.searchQuery);
     }
@@ -664,7 +676,7 @@ Item {
                     ? `Sorted playlist by rating (${data.rated_count} rated)`
                     : "Playlist is already in rating order";
                 if (root.selectedPlaylistId)
-                    root.loadPlaylist(root.selectedPlaylistId);
+                    root.loadPlaylist(root.selectedPlaylistId, true);
             }
         }
         stderr: StdioCollector {

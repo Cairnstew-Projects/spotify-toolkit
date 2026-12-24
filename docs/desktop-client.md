@@ -269,8 +269,8 @@ Run through the wrapper (`spotify ui ...`) or directly
 (`spotify-playlist-manager ui ...`). Every command prints one JSON document.
 
 ```bash
-spotify ui playlists                 # playlists + last_playlist_id
-spotify ui playlist <ref>            # playlist summary + tracks (with ratings)
+spotify ui playlists [--refresh]      # cached playlist list + last_playlist_id
+spotify ui playlist <ref> [--refresh] # cached playlist summary + tracks (with ratings)
 spotify ui search "query" --limit 40 # track search
 spotify ui play <track> [--playlist <ref> --position N]
 spotify ui play-playlist <ref>
@@ -322,6 +322,20 @@ HTTP/2 image responses; `ui now` likewise returns the current track's local
 `backend.artFor(...)`, which batches `ui artwork` calls and only binds local
 `file://` sources to QML `Image` elements.
 
+### UI response cache
+
+`ui playlists` and `ui playlist <ref>` store successful JSON responses for 30
+minutes in `$XDG_CACHE_HOME/spotify-playlist-manager/ui-cache.json` (override
+`SPM_UI_CACHE_PATH`, entries capped at 64). Reopening the Caelestia dashboard
+therefore serves local cache instead of spending Spotify API quota on every
+open. The tab's refresh button passes `--refresh` to bypass the freshness
+check. Ratings are re-applied from `ratings.json` on cache hits, and if a live
+fetch fails (including a 429) the command falls back to the stale cached
+response. The shared rate-limit guard also fails fast with
+`RateLimitCooldownError` when the wait exceeds 5 seconds (for example Spotify's
+multi-hour `QUOTA_EXCEEDED` window), so the UI shows the retry delay instead of
+hanging on “Loading playlists...”.
+
 ## NixOS / Home Manager integration
 
 ```nix
@@ -361,6 +375,7 @@ Soloist service so its bundled audio driver can open PipeWire on NixOS.
 | `${XDG_CACHE_HOME}/spotify-playlist-manager/token` | Spotipy OAuth token cache |
 | `${XDG_DATA_HOME}/spotify-playlist-manager/ratings.json` | Rating history/averages (override `SPM_RATINGS_DB`) |
 | `${XDG_STATE_HOME}/spotify-playlist-manager/ui-state.json` | Last used playlist (`last_playlist_id`) |
+| `${XDG_CACHE_HOME}/spotify-playlist-manager/ui-cache.json` | Cached `ui playlists` / `ui playlist` responses (override `SPM_UI_CACHE_PATH`) |
 | `${XDG_STATE_HOME}/spotify-playlist-manager/rate-limit.json` | Shared pacing/429 cooldown state |
 | `${XDG_STATE_HOME}/spotify-playlist-manager/logs/spm.log` | Structured API/event logs |
 | `${XDG_CACHE_HOME}/spotify-playlist-manager/artwork` | Cached album/playlist artwork files (override `SPM_ARTWORK_CACHE_DIR`) |
@@ -393,9 +408,18 @@ Soloist service so its bundled audio driver can open PipeWire on NixOS.
   race with Soloist logs `"backend": "web"` once and then switches at runtime
   with `mpris.backend_switched` (local probes every ~5 s) instead of staying on
   `/me/player`; use `-v` for `mpris.soloist_probe` details if it never switches.
+- **Stuck on “Loading playlists...” / UI hangs for hours**: old builds blocked
+  inside `RateLimitGuard.acquire` for the full `Retry-After` (a `QUOTA_EXCEEDED`
+  window can be hours). The guard now raises `RateLimitCooldownError` after
+  5 seconds and cached responses are served instead; check
+  `spm.log` for `rate_limit.fail_fast` / `ui.playlists_cache_fallback` and wait
+  for the reported retry time or use cached data. Delete
+  `~/.cache/spotify-playlist-manager/ui-cache.json` only if the cache is corrupt.
 - **High API request counts**: inspect `spm.log` as shown above; typical
   desktop use should show playlist/search metadata calls and almost no
-  `/me/player` calls while Soloist is active.
+  `/me/player` calls while Soloist is active. Reopening the tab should log
+  `ui.playlists_cache_hit`, not an API request; the sidebar refresh button
+  forces one via `--refresh`.
 - **Volume slider disabled**: it needs an active MPRIS player with volume
   support; start playing a track first.
 - **Quickshell/Caelestia crashes in `QHttp2ProtocolHandler` / `QNetworkAccessManager`**:
