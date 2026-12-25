@@ -8,6 +8,15 @@
           "outcome": "pending"
         }
       ]
+    },
+    "pr-4": {
+      "attempts": [
+        {
+          "issue": 4,
+          "at": "2026-12-25T07:47:59.07600703Z",
+          "outcome": "pending"
+        }
+      ]
     }
   },
   "events": [
@@ -15,6 +24,12 @@
       "type": "attempt",
       "fingerprint": "flow-feature",
       "at": "2026-12-25T07:41:08.755863854Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "pr-4",
+      "issue": 4,
+      "at": "2026-12-25T07:47:59.07600703Z"
     }
   ]
 }
