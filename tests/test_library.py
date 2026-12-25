@@ -266,3 +266,17 @@ def test_update_and_invalidate_playlist_cache(tmp_path):
     assert service.invalidate_playlist("p1") is True
     assert service.invalidate_playlist("p1") is False
     assert service.cache.lookup("playlist:p1")[0] is None
+
+
+def test_invalidate_playlists_drops_only_the_list_cache(tmp_path):
+    cache_path = tmp_path / "ui-cache.json"
+    service = LibraryService(
+        FakeManager(), cache_path=cache_path, cache_ttl=3600
+    )
+    service.playlists()
+    service.playlist("p1")
+    assert service.invalidate_playlists() is True
+    assert service.invalidate_playlists() is False
+    assert service.cache.lookup("playlists")[0] is None
+    assert service.cache.lookup("playlist:p1")[0] is not None
+    assert service.playlists().source == "api"
