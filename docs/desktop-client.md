@@ -341,8 +341,10 @@ all library reads go through `LibraryService`
   query and limit).
 - A failed fetch (including a 429 `RateLimitCooldownError`) falls back to the
   stale cached payload; ratings are re-applied from `ratings.json` on cache
-  hits. `ui sync` updates the cached playlist track order after a successful
-  rewrite instead of leaving stale data.
+  hits. `ui sync` and `ratings sync` update the cached playlist track order
+  after a successful rewrite; CLI playlist mutations (`add`, `remove`, `move`,
+  `up`, `down`, `create`, `delete`, `votes apply`) invalidate the affected
+  cached entries instead of leaving stale data.
 - Smart shuffle reads the playing playlist and top tracks through the same
   cache, so applying a smart mode does not re-fetch the playlist or top tracks
   each time.

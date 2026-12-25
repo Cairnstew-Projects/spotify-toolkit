@@ -35,7 +35,8 @@ CLI / webapp        │                    └──▶ PlaylistManager ─▶ _
   - fetches from the Web API on miss/expiry or `--refresh`;
   - falls back to a stale cached payload on fetch failure, including
     `RateLimitCooldownError`;
-  - updates/invalidates cached playlist tracks after mutations (`ui sync`).
+  - updates/invalidates cached playlist entries after mutations (`ui sync`,
+    `ratings sync`, CLI playlist edits).
 - **Local stores (no network):** ratings JSON, UI state, shuffle plan, artwork
   cache, rate-limit state and structured logs.
 

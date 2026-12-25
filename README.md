@@ -393,8 +393,11 @@ caches for 5 minutes, so reopening the Caelestia tab does not hit the Spotify
 API every time. Pass `--refresh` (the tab's refresh button does) to bypass the
 freshness check; if the API is rate-limited or fails, the command returns the
 stale cached payload instead of hanging. `smart`/`smart_recs` shuffle and
-`ui sync` reuse/update the same cache, and long 429 cooldowns fail fast with
-the retry time rather than blocking the UI process.
+`ui sync` reuse/update the same cache; CLI playlist edits (`add`, `remove`,
+`move`, `up`, `down`, `create`, `delete`, `votes apply`) and `ratings sync`
+invalidate or refresh the affected cached entries so the desktop tab does not
+show stale data. Long 429 cooldowns fail fast with the retry time rather than
+blocking the UI process.
 
 ### Structured logging
 

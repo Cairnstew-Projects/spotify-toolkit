@@ -291,6 +291,22 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _invalidate_ui_library(
+    mgr: PlaylistManager,
+    *,
+    playlist: str | None = None,
+    playlists: bool = False,
+) -> None:
+    """Drop cached desktop library payloads after a CLI playlist edit."""
+    from spotify_playlist_manager.library import LibraryService
+
+    library = LibraryService(mgr)
+    if playlists:
+        library.invalidate_playlists()
+    if playlist:
+        library.invalidate_playlist(playlist)
+
+
 def cmd_whoami(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     profile = mgr.me()
     print(f"{profile.get('display_name', profile.get('id', '?'))} <{profile.get('id')}>")
@@ -307,6 +323,7 @@ def cmd_create(mgr: PlaylistManager, args: argparse.Namespace) -> None:
         public=not args.private,
         description=args.description,
     )
+    _invalidate_ui_library(mgr, playlists=True)
     print(f"created: {playlist.name} ({playlist.id})")
 
 
@@ -321,6 +338,7 @@ def cmd_show(mgr: PlaylistManager, args: argparse.Namespace) -> None:
 
 def cmd_delete(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     mgr.delete(args.playlist)
+    _invalidate_ui_library(mgr, playlist=args.playlist, playlists=True)
     print("deleted.")
 
 
@@ -331,11 +349,13 @@ def cmd_search(mgr: PlaylistManager, args: argparse.Namespace) -> None:
 
 def cmd_add(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     mgr.add_tracks(args.playlist, args.tracks)
+    _invalidate_ui_library(mgr, playlist=args.playlist, playlists=True)
     print(f"added {len(args.tracks)} track(s).")
 
 
 def cmd_remove(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     mgr.remove_tracks(args.playlist, args.tracks)
+    _invalidate_ui_library(mgr, playlist=args.playlist, playlists=True)
     print(f"removed {len(args.tracks)} track(s).")
 
 
@@ -413,16 +433,19 @@ def _print_track_at(mgr: PlaylistManager, ref: str, index: int) -> None:
 
 def cmd_move(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     new_index = mgr.move_track(args.playlist, args.from_index, args.to_index)
+    _invalidate_ui_library(mgr, playlist=args.playlist)
     _print_track_at(mgr, args.playlist, new_index)
 
 
 def cmd_move_up(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     new_index = mgr.move_up(args.playlist, args.track, amount=args.amount)
+    _invalidate_ui_library(mgr, playlist=args.playlist)
     _print_track_at(mgr, args.playlist, new_index)
 
 
 def cmd_move_down(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     new_index = mgr.move_down(args.playlist, args.track, amount=args.amount)
+    _invalidate_ui_library(mgr, playlist=args.playlist)
     _print_track_at(mgr, args.playlist, new_index)
 
 
@@ -544,6 +567,8 @@ def cmd_votes_apply(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     if not results:
         print("no votes to apply.")
         return
+    if not args.dry_run:
+        _invalidate_ui_library(mgr, playlist=args.playlist)
 
     prefix = "[dry-run] " if args.dry_run else ""
     for i, (name, artist, votes) in enumerate(results, 1):
@@ -575,6 +600,12 @@ def cmd_ratings_sync(mgr: PlaylistManager, args: argparse.Namespace) -> None:
 
     store = RatingStore(path=args.db)
     result = apply_ratings(mgr, store, args.playlist, dry_run=args.dry_run)
+    if result.changed and not args.dry_run:
+        from spotify_playlist_manager.library import LibraryService
+
+        LibraryService(mgr).update_playlist_tracks(
+            result.playlist_id, result.ordered
+        )
     prefix = "[dry-run] " if args.dry_run else ""
     if result.rated_count == 0:
         print("no rated tracks in this playlist yet.")

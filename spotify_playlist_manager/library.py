@@ -332,6 +332,18 @@ class LibraryService:
         return result
 
     # -- cache maintenance ------------------------------------------------
+    def invalidate_playlists(self) -> bool:
+        """Drop the cached playlist list (after create/delete/count changes)."""
+        removed = self._cache.delete("playlists")
+        if removed:
+            log_event(
+                _LIBRARY_LOG,
+                "library.playlists_cache_invalidated",
+                level="DEBUG",
+                key="playlists",
+            )
+        return removed
+
     def invalidate_playlist(self, ref: str) -> bool:
         """Drop a cached playlist entry (after an external mutation)."""
         key = self._playlist_key(ref)
