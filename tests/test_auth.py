@@ -65,6 +65,7 @@ def test_user_auth_passes_resolved_cache_path_to_cache_handler(
     expected = str(cache_dir / "spotify-playlist-manager" / "token")
     assert captured["handler_path"] == expected
     assert captured["pkce"]["cache_handler"] is not None
+    assert (cache_dir / "spotify-playlist-manager").is_dir()
 
 
 def test_credentials_auth_defaults_to_xdg_and_honours_override(

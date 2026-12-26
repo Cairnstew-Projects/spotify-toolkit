@@ -108,6 +108,7 @@ def _cache_handler(cache_path: str | Path) -> CacheFileHandler:
         level="DEBUG",
         cache_path=str(cache_path),
     )
+    Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
     return CacheFileHandler(cache_path=str(cache_path))
 
 
