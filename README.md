@@ -633,7 +633,9 @@ python cli.py stream transfer --name kitchen   # move playback to this device
 ```
 spotify_playlist_manager/
     auth.py      # authentication -> authenticated spotipy client
-    client.py    # PlaylistManager — the high-level facade + _ApiProxy logging/guard
+    client.py    # PlaylistManager — the high-level facade
+    api_proxy.py # spotipy dispatch proxy: API logging + RateLimitGuard
+    storage.py   # shared XDG paths, atomic writes and advisory file locks
     models.py    # Playlist, Track, NowPlaying, PlaybackContext (from_spotify/from_dict/to_dict)
     library.py   # LibraryService — cached Web API library reads (playlists/playlist/search/top tracks)
     ui_cache.py  # atomic JSON response cache used by LibraryService

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .logging_config import log_event
+from .storage import xdg_base
 
 _THEME_LOG = logging.getLogger("spotify_playlist_manager.theme")
 
@@ -198,17 +199,11 @@ def load_palette(path: str | os.PathLike[str]) -> Palette | None:
 
 
 def _xdg_config_home() -> Path:
-    value = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    if value:
-        return Path(value).expanduser()
-    return Path.home() / ".config"
+    return xdg_base("XDG_CONFIG_HOME", ".config")
 
 
 def _xdg_state_home() -> Path:
-    value = os.environ.get("XDG_STATE_HOME", "").strip()
-    if value:
-        return Path(value).expanduser()
-    return Path.home() / ".local" / "state"
+    return xdg_base("XDG_STATE_HOME", ".local/state")
 
 
 def resolve_theme_path(explicit: str | os.PathLike[str] | None = None) -> Path | None:

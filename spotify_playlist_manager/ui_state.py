@@ -10,11 +10,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
 import threading
 from pathlib import Path
 
 from .logging_config import log_event
+from .storage import atomic_write_text, xdg_base
 
 _LOG = logging.getLogger("spotify_playlist_manager.ui_state")
 
@@ -27,9 +27,7 @@ def default_ui_state_path() -> Path:
     override = os.environ.get(ENV_UI_STATE_PATH)
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("XDG_STATE_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".local" / "state"
-    return root / DEFAULT_STATE_RELATIVE
+    return xdg_base("XDG_STATE_HOME", ".local/state") / DEFAULT_STATE_RELATIVE
 
 
 class UIStateStore:
@@ -137,20 +135,8 @@ class UIStateStore:
     def _save(self) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=f".{self._path.name}.", dir=self._path.parent
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(self._data, handle, indent=2, sort_keys=True)
-                    handle.write("\n")
-                os.replace(tmp_name, self._path)
-            except BaseException:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
+            payload = json.dumps(self._data, indent=2, sort_keys=True) + "\n"
+            atomic_write_text(self._path, payload, mode=0o600)
         except OSError as exc:
             # UI state is a convenience; a read-only or missing state dir must
             # never break playlist browsing or playback.

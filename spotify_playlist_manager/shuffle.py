@@ -19,14 +19,11 @@ through ``soloist ctl add-to-queue``.  The playing playlist context is preserved
 
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import os
 import random
-import tempfile
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,6 +31,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .logging_config import log_event
 from .models import NowPlaying, Track
+from .storage import atomic_write_text, file_lock, xdg_base
 
 _SHUFFLE_LOG = logging.getLogger("spotify_playlist_manager.shuffle")
 
@@ -352,9 +350,7 @@ def default_shuffle_plan_path() -> Path:
     override = os.environ.get(ENV_SHUFFLE_STATE_PATH)
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("XDG_STATE_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".local" / "state"
-    return root / DEFAULT_STATE_RELATIVE
+    return xdg_base("XDG_STATE_HOME", ".local/state") / DEFAULT_STATE_RELATIVE
 
 
 class ShufflePlanStore:
@@ -369,16 +365,8 @@ class ShufflePlanStore:
     def path(self) -> Path:
         return self._path
 
-    @contextmanager
     def locked(self):
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path = self._path.with_name(self._path.name + ".lock")
-        with open(lock_path, "a+", encoding="utf-8") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return file_lock(self._path.with_name(self._path.name + ".lock"))
 
     def read(self) -> ShufflePlan:
         with self.locked():
@@ -421,19 +409,7 @@ class ShufflePlanStore:
         payload = json.dumps(plan.to_dict(), indent=2, sort_keys=True) + "\n"
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=f".{self._path.name}.", dir=self._path.parent
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(payload)
-                os.replace(tmp_name, self._path)
-            except BaseException:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
+            atomic_write_text(self._path, payload, mode=0o600)
         except OSError as exc:
             log_event(
                 _SHUFFLE_LOG,

@@ -27,6 +27,7 @@ from typing import Any
 from .errors import SpotifyPlaylistError
 from .logging_config import RedactionFilter, log_event
 from .models import NowPlaying, PlaybackContext, Track, cover_image_url
+from .storage import xdg_base
 
 _SOLOIST_LOG = logging.getLogger("spotify_playlist_manager.soloist")
 
@@ -88,10 +89,7 @@ def _xdg_dir(env_name: str, xdg_env: str, fallback: str) -> Path:
     override = os.environ.get(env_name, "").strip()
     if override:
         return Path(override).expanduser()
-    base = os.environ.get(xdg_env, "").strip()
-    if not base:
-        base = os.path.join(os.path.expanduser("~"), *fallback.split("/"))
-    return Path(base) / "soloist"
+    return xdg_base(xdg_env, fallback) / "soloist"
 
 
 def default_data_dir() -> Path:
@@ -548,6 +546,7 @@ def setup_api_key(
             input=key,
             capture_output=True,
             text=True,
+            timeout=30.0,
             check=False,
         )
     except Exception as exc:
@@ -592,32 +591,52 @@ def soloist_status(
 
 
 def _entity_to_track(entity: dict[str, Any] | None) -> Track:
-    entity = entity or {}
+    entity = entity if isinstance(entity, dict) else {}
     uri = str(entity.get("uri") or "")
     parts = uri.split(":")
     track_id = parts[-1] if len(parts) >= 3 else ""
-    decorations = entity.get("decorations") or {}
-    identity = decorations.get("identity") or {}
+    decorations = entity.get("decorations")
+    if not isinstance(decorations, dict):
+        decorations = {}
+    identity = decorations.get("identity")
+    if not isinstance(identity, dict):
+        identity = {}
     name = str(identity.get("name") or "")
-    creators = decorations.get("creators") or []
+    creators = decorations.get("creators")
+    if not isinstance(creators, list):
+        creators = []
     artists: list[str] = []
     for creator in creators:
         if not isinstance(creator, dict):
             continue
-        nested = creator.get("entity") or creator
-        nested_dec = nested.get("decorations") or {}
-        nested_identity = nested_dec.get("identity") or {}
+        nested = creator.get("entity")
+        if not isinstance(nested, dict):
+            nested = creator
+        nested_dec = nested.get("decorations")
+        if not isinstance(nested_dec, dict):
+            nested_dec = {}
+        nested_identity = nested_dec.get("identity")
+        if not isinstance(nested_identity, dict):
+            nested_identity = {}
         artist_name = str(nested_identity.get("name") or "")
         if artist_name:
             artists.append(artist_name)
-    parent = ((decorations.get("parent") or {}).get("entity") or {})
-    parent_identity = (parent.get("decorations") or {}).get("identity") or {}
+    parent = decorations.get("parent")
+    parent = parent if isinstance(parent, dict) else {}
+    parent_entity = parent.get("entity")
+    parent_entity = parent_entity if isinstance(parent_entity, dict) else {}
+    parent_dec = parent_entity.get("decorations")
+    parent_dec = parent_dec if isinstance(parent_dec, dict) else {}
+    parent_identity = parent_dec.get("identity")
+    parent_identity = parent_identity if isinstance(parent_identity, dict) else {}
     album = str(parent_identity.get("name") or "")
-    visual_identity = decorations.get("visual_identity") or {}
+    visual_identity = decorations.get("visual_identity")
+    visual_identity = visual_identity if isinstance(visual_identity, dict) else {}
     image_url = cover_image_url(visual_identity.get("cover"))
-    playback = decorations.get("playback") or {}
+    playback = decorations.get("playback")
+    playback = playback if isinstance(playback, dict) else {}
     try:
-        duration_ms = int(playback.get("duration_ms") or 0)
+        duration_ms = max(0, int(playback.get("duration_ms") or 0))
     except (TypeError, ValueError):
         duration_ms = 0
     return Track(
@@ -643,19 +662,25 @@ def now_playing_from_soloist(
     if status == "idle":
         return None
     track = _entity_to_track(state.get("item"))
-    context_entity = state.get("context") or {}
+    context_entity = state.get("context")
+    if not isinstance(context_entity, dict):
+        context_entity = {}
     context = PlaybackContext(
         type=str(context_entity.get("entity_type") or ""),
         uri=str(context_entity.get("uri") or ""),
     )
-    position = state.get("position") or {}
+    position = state.get("position")
+    if not isinstance(position, dict):
+        position = {}
     try:
-        progress_ms = int(position.get("position_ms") or 0)
+        progress_ms = max(0, int(position.get("position_ms") or 0))
     except (TypeError, ValueError):
         progress_ms = 0
-    options = state.get("options") or {}
+    options = state.get("options")
+    if not isinstance(options, dict):
+        options = {}
     try:
-        volume = int(state.get("volume") or 0)
+        volume = max(0, min(100, int(state.get("volume") or 0)))
     except (TypeError, ValueError):
         volume = 0
     try:

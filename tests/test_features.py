@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+import spotipy
+
 from spotify_playlist_manager import PlaylistManager
+from spotify_playlist_manager.errors import PlaylistNotFoundError
 from spotify_playlist_manager.live import PlayingPlaylist, playing_playlist
 from spotify_playlist_manager.models import NowPlaying, PlaybackContext, Playlist, Track
 
@@ -145,3 +149,19 @@ class TestPlayingPlaylist:
         fake_client.current_playback.return_value = None
         real_mgr = PlaylistManager(fake_client)
         assert real_mgr.playing_playlist() is None
+
+
+class TestPlaylistErrors:
+    def test_only_404_maps_to_playlist_not_found(self) -> None:
+        class NotFoundClient:
+            def playlist(self, playlist_id):
+                raise spotipy.SpotifyException(404, -1, "missing")
+
+        class FlakyClient:
+            def playlist(self, playlist_id):
+                raise spotipy.SpotifyException(503, -1, "unavailable")
+
+        with pytest.raises(PlaylistNotFoundError):
+            PlaylistManager(NotFoundClient()).playlist(PLAYLIST_ID)  # type: ignore[arg-type]
+        with pytest.raises(spotipy.SpotifyException):
+            PlaylistManager(FlakyClient()).playlist(PLAYLIST_ID)  # type: ignore[arg-type]

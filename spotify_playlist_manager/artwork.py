@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .logging_config import log_event
+from .storage import xdg_base
 
 _ART_LOG = logging.getLogger("spotify_playlist_manager.artwork")
 
@@ -43,9 +44,7 @@ def default_artwork_cache_dir() -> Path:
     override = os.environ.get(ENV_ARTWORK_CACHE_DIR)
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("XDG_CACHE_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".cache"
-    return root / DEFAULT_CACHE_RELATIVE
+    return xdg_base("XDG_CACHE_HOME", ".cache") / DEFAULT_CACHE_RELATIVE
 
 
 def _host_allowed(host: str) -> bool:

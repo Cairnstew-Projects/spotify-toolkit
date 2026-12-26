@@ -44,6 +44,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .storage import xdg_base
+
 # ---------------------------------------------------------------------------
 # Sensitive-data patterns
 # ---------------------------------------------------------------------------
@@ -359,10 +361,7 @@ def log_event(
 
 def _xdg_state_dir() -> Path:
     """Return ``$XDG_STATE_HOME/spotify-playlist-manager/logs``."""
-    base = os.environ.get("XDG_STATE_HOME", "")
-    if not base:
-        base = os.path.join(os.path.expanduser("~"), ".local", "state")
-    return Path(base) / "spotify-playlist-manager" / "logs"
+    return xdg_base("XDG_STATE_HOME", ".local/state") / "spotify-playlist-manager" / "logs"
 
 
 def default_log_path() -> Path:
@@ -381,13 +380,16 @@ def _ensure_log_dir(path: Path) -> None:
 
 
 def _create_restricted_file(path: Path) -> None:
-    """Create the log file with 0600 permissions if it doesn't exist."""
-    if not path.exists():
-        path.touch()
+    """Create or tighten the log file with 0600 permissions."""
+    mode = stat.S_IRUSR | stat.S_IWUSR
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, mode)
     try:
-        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
-    except OSError:
-        pass
+        try:
+            os.fchmod(fd, mode)
+        except OSError:
+            pass
+    finally:
+        os.close(fd)
 
 
 # ---------------------------------------------------------------------------

@@ -95,6 +95,15 @@ def _cache_handler(cache_path: str | Path) -> CacheFileHandler:
     return CacheFileHandler(cache_path=str(cache_path))
 
 
+def _validate_flow(flow: str, *, allowed: tuple[str, ...]) -> str:
+    if flow not in allowed:
+        expected = ", ".join(repr(item) for item in allowed)
+        raise ConfigurationError(
+            f"Unknown auth flow {flow!r}; expected one of {expected}."
+        )
+    return flow
+
+
 def client_from_env(flow: str = "user", **kwargs: Any) -> spotipy.Spotify:
     """Build an authenticated client from the environment (or a .env file).
 
@@ -105,6 +114,7 @@ def client_from_env(flow: str = "user", **kwargs: Any) -> spotipy.Spotify:
         Credentials), or ``"token"`` (raw access token in
         ``SPOTIFY_ACCESS_TOKEN``).
     """
+    flow = _validate_flow(flow, allowed=("user", "app", "token"))
     log_event(_AUTH_LOG, "auth.init", flow=flow)
 
     if flow == "token":
@@ -170,6 +180,7 @@ def client_from_credentials(
     ``"user"`` flow only ``client_id`` and ``redirect_uri`` are used (PKCE);
     ``client_secret`` is required for the ``"app"`` flow.
     """
+    flow = _validate_flow(flow, allowed=("user", "app"))
     if flow == "app":
         log_event(
             _AUTH_LOG,

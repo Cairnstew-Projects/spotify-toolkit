@@ -40,6 +40,17 @@ class TestTrackId:
         with pytest.raises(TrackReferenceError):
             track_id_from_ref("some random text")
 
+    @pytest.mark.parametrize(
+        "ref",
+        [
+            f"https://open.spotify.com/track/{TRACK_ID}/extra",
+            f"spotify:track:{TRACK_ID}/extra",
+        ],
+    )
+    def test_rejects_trailing_garbage(self, ref: str) -> None:
+        with pytest.raises(TrackReferenceError):
+            track_id_from_ref(ref)
+
     def test_whitespace_stripped(self) -> None:
         assert track_id_from_ref(f"  {TRACK_ID}  ") == TRACK_ID
 

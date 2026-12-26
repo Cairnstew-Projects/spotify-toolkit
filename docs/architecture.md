@@ -45,7 +45,9 @@ CLI / webapp        │                    └──▶ PlaylistManager ─▶ _
 | Module | Responsibility |
 |---|---|
 | `auth.py` | PKCE user flow, client-credentials flow, raw token flow; token cache. |
-| `client.py` | `PlaylistManager` facade: playlists/tracks, create/update/rename/delete, add/remove/replace/reorder, search, playback, devices. `_ApiProxy` logs every API call and applies `RateLimitGuard`. |
+| `client.py` | `PlaylistManager` facade: playlists/tracks, create/update/rename/delete, add/remove/replace/reorder, search, playback, devices. |
+| `api_proxy.py` | `_ApiProxy`: spotipy dispatch wrapper that logs every API call and applies `RateLimitGuard`. |
+| `storage.py` | Shared XDG path lookup, advisory file locks and atomic private JSON/text writes for local stores. |
 | `models.py` | `Track`, `Playlist`, `NowPlaying`, `PlaybackContext` dataclasses (`from_spotify`, `from_dict`, `to_dict`). |
 | `errors.py` | Domain exception hierarchy, including `RateLimitCooldownError`. |
 | `rate_limit.py` | Shared sliding-window pacing, 429 `Retry-After` backoff/cooldown, fail-fast max wait; disables spotipy internal 429 retries. |

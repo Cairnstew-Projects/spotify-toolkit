@@ -18,7 +18,7 @@ from collections.abc import Iterable, Iterator
 from .errors import TrackReferenceError
 
 _SPOTIFY_URL_RE = re.compile(
-    r"https?://open\.spotify\.com/(?P<kind>track|playlist|album)/(?P<id>[A-Za-z0-9]+)"
+    r"https?://open\.spotify\.com/(?P<kind>track|playlist|album)/(?P<id>[A-Za-z0-9]+)(?:\?[^#\s]*)?"
 )
 _SPOTIFY_URI_RE = re.compile(r"spotify:(?P<kind>track|playlist|album):(?P<id>[A-Za-z0-9]+)")
 _BARE_ID_RE = re.compile(r"^[A-Za-z0-9]{22}$")
@@ -30,11 +30,11 @@ def track_id_from_ref(ref: str) -> str:
     Raises TrackReferenceError for anything else.
     """
     ref = ref.strip()
-    url_match = _SPOTIFY_URL_RE.match(ref)
+    url_match = _SPOTIFY_URL_RE.fullmatch(ref)
     if url_match and url_match.group("kind") == "track":
         return url_match.group("id")
 
-    uri_match = _SPOTIFY_URI_RE.match(ref)
+    uri_match = _SPOTIFY_URI_RE.fullmatch(ref)
     if uri_match and uri_match.group("kind") == "track":
         return uri_match.group("id")
 
@@ -55,11 +55,11 @@ def track_uri_from_ref(ref: str) -> str:
 def playlist_id_from_ref(ref: str) -> str:
     """Extract a Spotify playlist ID from a URL, URI, or bare ID."""
     ref = ref.strip()
-    url_match = _SPOTIFY_URL_RE.match(ref)
+    url_match = _SPOTIFY_URL_RE.fullmatch(ref)
     if url_match and url_match.group("kind") == "playlist":
         return url_match.group("id")
 
-    uri_match = _SPOTIFY_URI_RE.match(ref)
+    uri_match = _SPOTIFY_URI_RE.fullmatch(ref)
     if uri_match and uri_match.group("kind") == "playlist":
         return uri_match.group("id")
 

@@ -35,7 +35,6 @@ import json
 import logging
 import os
 import stat
-import tempfile
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -46,6 +45,7 @@ from typing import Any, Mapping
 from .client import PlaylistManager
 from .logging_config import log_event
 from .models import Track
+from .storage import atomic_write_text
 
 _RATINGS_LOG = logging.getLogger("spotify_playlist_manager.ratings")
 
@@ -435,22 +435,12 @@ class RatingStore:
                     for track_id in sorted(self._ratings)
                 },
             }
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=".ratings-", suffix=".tmp", dir=str(parent)
+            payload = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+            atomic_write_text(
+                self._path,
+                payload,
+                mode=stat.S_IRUSR | stat.S_IWUSR,
             )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(document, handle, indent=2, ensure_ascii=False)
-                    handle.write("\n")
-                    handle.flush()
-                os.chmod(tmp_name, stat.S_IRUSR | stat.S_IWUSR)
-                os.replace(tmp_name, self._path)
-            except BaseException:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
         except OSError as exc:
             log_event(
                 _RATINGS_LOG,

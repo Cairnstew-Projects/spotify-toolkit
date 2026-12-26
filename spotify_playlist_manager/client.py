@@ -23,15 +23,15 @@ consistently everywhere.
 from __future__ import annotations
 
 import logging
-import time
 from typing import TYPE_CHECKING, Any, Iterable
 
 import spotipy
 
+from .api_proxy import _ApiProxy
 from .errors import PlaylistNotFoundError
 from .logging_config import log_event
 from .models import NowPlaying, Playlist, Track
-from .rate_limit import RateLimitGuard, retry_after_seconds
+from .rate_limit import RateLimitGuard
 from .utils import chunk, playlist_id_from_ref, track_uri_from_ref
 
 _API_LOG = logging.getLogger("spotify_playlist_manager.api")
@@ -51,150 +51,6 @@ def _items_from_results(results: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(value, list):
             return value
     return []
-
-
-def _endpoint_from_url(url: str) -> str:
-    """Strip the base URL prefix and auth params, leaving just the path."""
-    # spotipy prepends "https://api.spotify.com/v1" — strip that.
-    for prefix in ("https://api.spotify.com", "http://api.spotify.com"):
-        if url.startswith(prefix):
-            url = url[len(prefix):]
-            break
-    # Strip query string for cleaner logging.
-    if "?" in url:
-        url = url.split("?", 1)[0]
-    return url
-
-
-class _ApiProxy:
-    """Thin proxy around ``spotipy.Spotify`` that logs every HTTP call.
-
-    Intercepts ``_internal_call`` — the single dispatch point for all
-    spotipy API methods — to record method, endpoint, response status,
-    latency, and errors, and to apply the :class:`RateLimitGuard` (pacing
-    before each call, backoff after a 429).  All other attribute access is
-    forwarded to the underlying ``Spotify`` instance.
-    """
-
-    def __init__(
-        self,
-        client: spotipy.Spotify,
-        rate_limit: RateLimitGuard | None = None,
-    ) -> None:
-        from .rate_limit import disable_429_retries
-
-        object.__setattr__(self, "_client", client)
-        object.__setattr__(
-            self,
-            "_guard",
-            rate_limit if rate_limit is not None else RateLimitGuard(),
-        )
-        disable_429_retries(client)
-
-        # spotipy's public methods call ``self._internal_call`` on the *real*
-        # client, so forwarding attribute lookups alone would bypass the
-        # guard.  Install this proxy's dispatch method on the client instance
-        # (keeping the original callable to avoid recursion).
-        raw_call = getattr(client, "_spm_raw_internal_call", None)
-        if raw_call is None:
-            candidate = getattr(client, "_internal_call", None)
-            if callable(candidate):
-                raw_call = candidate
-                try:
-                    object.__setattr__(client, "_spm_raw_internal_call", candidate)
-                except (AttributeError, TypeError):
-                    pass
-        if callable(raw_call):
-            try:
-                setattr(client, "_internal_call", self._internal_call)
-            except (AttributeError, TypeError):
-                pass
-        object.__setattr__(self, "_raw_call", raw_call)
-
-    # -- Proxy magic methods ------------------------------------------------
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(object.__getattribute__(self, "_client"), name)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        setattr(object.__getattribute__(self, "_client"), name, value)
-
-    def __repr__(self) -> str:
-        return f"<ApiProxy wrapping {object.__getattribute__(self, '_client')!r}>"
-
-    # -- Intercept the internal dispatch ------------------------------------
-
-    def _internal_call(self, method: str, url: str, payload: Any, params: Any) -> Any:
-        client = object.__getattribute__(self, "_client")
-        guard = object.__getattribute__(self, "_guard")
-        raw_call = object.__getattribute__(self, "_raw_call")
-        endpoint = _endpoint_from_url(url)
-
-        # Pace before the request so we stay inside Spotify's documented
-        # window instead of relying on hitting 429s.
-        guard.acquire()
-        start = time.monotonic()
-
-        try:
-            if raw_call is not None:
-                result = raw_call(method, url, payload, params)
-            else:
-                result = client._internal_call(method, url, payload, params)
-            guard.record_success()
-            elapsed_ms = round((time.monotonic() - start) * 1000)
-            log_event(
-                _API_LOG,
-                f"{method} {endpoint}",
-                http_method=method,
-                endpoint=endpoint,
-                status="ok",
-                latency_ms=elapsed_ms,
-            )
-            return result
-        except spotipy.SpotifyException as exc:
-            elapsed_ms = round((time.monotonic() - start) * 1000)
-            if exc.http_status == 429:
-                retry_after = retry_after_seconds(getattr(exc, "headers", None))
-                reason = getattr(exc, "reason", None)
-                guard.record_429(retry_after, reason=reason)
-                quota = reason == "QUOTA_EXCEEDED"
-                log_event(
-                    _API_LOG,
-                    f"{method} {endpoint}",
-                    http_method=method,
-                    endpoint=endpoint,
-                    status="quota_exceeded" if quota else "rate_limited",
-                    latency_ms=elapsed_ms,
-                    http_status=exc.http_status,
-                    retry_after=retry_after,
-                    reason=reason,
-                )
-            else:
-                log_event(
-                    _API_LOG,
-                    f"{method} {endpoint}",
-                    http_method=method,
-                    endpoint=endpoint,
-                    status="error",
-                    latency_ms=elapsed_ms,
-                    http_status=exc.http_status,
-                    reason=exc.reason,
-                )
-            raise
-        except Exception as exc:
-            elapsed_ms = round((time.monotonic() - start) * 1000)
-            log_event(
-                _API_LOG,
-                f"{method} {endpoint}",
-                level="ERROR",
-                http_method=method,
-                endpoint=endpoint,
-                status="exception",
-                latency_ms=elapsed_ms,
-                error_type=type(exc).__name__,
-                error=str(exc)[:500],
-            )
-            raise
 
 
 class PlaylistManager:
@@ -328,8 +184,10 @@ class PlaylistManager:
         playlist_id = playlist_id_from_ref(ref)
         try:
             data = self.client.playlist(playlist_id)
-        except Exception as exc:  # spotipy raises spotipy.exceptions.SpotifyException
-            raise PlaylistNotFoundError(f"Playlist not found: {ref!r}") from exc
+        except spotipy.SpotifyException as exc:
+            if exc.http_status == 404:
+                raise PlaylistNotFoundError(f"Playlist not found: {ref!r}") from exc
+            raise
 
         playlist = Playlist.from_spotify(data)
         if fetch_tracks:

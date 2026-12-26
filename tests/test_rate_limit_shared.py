@@ -14,6 +14,7 @@ import spotipy
 
 from spotify_playlist_manager import PlaylistManager
 from spotify_playlist_manager import auth as auth_mod
+from spotify_playlist_manager.errors import ConfigurationError
 from spotify_playlist_manager.rate_limit import RateLimitGuard, default_state_path
 
 
@@ -143,6 +144,13 @@ def test_auth_clients_do_not_retry_429(monkeypatch: pytest.MonkeyPatch) -> None:
     statuses = captured["status_forcelist"]
     assert 429 not in statuses
     assert 500 in statuses
+
+
+def test_auth_rejects_unknown_flow() -> None:
+    with pytest.raises(ConfigurationError):
+        auth_mod.client_from_env(flow="bogus")
+    with pytest.raises(ConfigurationError):
+        auth_mod.client_from_credentials("id", "secret", flow="token")
 
 
 def test_from_env_manager_uses_shared_guard(

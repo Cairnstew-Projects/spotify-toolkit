@@ -93,6 +93,27 @@ def test_now_playing_idle_or_none_returns_none() -> None:
     assert now_playing_from_soloist({"status": "idle"}) is None
 
 
+def test_malformed_soloist_state_is_tolerated() -> None:
+    now = now_playing_from_soloist(
+        {
+            "status": "playing",
+            "item": {"uri": "spotify:track:t1", "decorations": "bad"},
+            "context": "bad",
+            "position": ["bad"],
+            "options": "bad",
+            "volume": "loud",
+        },
+        device_name="Kitchen",
+    )
+    assert now is not None
+    assert now.track.id == "t1"
+    assert now.track.artists == []
+    assert now.context.uri == ""
+    assert now.progress_ms == 0
+    assert now.volume_percent == 0
+    assert now.repeat == "off"
+
+
 def test_command_contains_options_and_redaction_hides_key() -> None:
     device = SoloistDevice(
         name="Kitchen",
@@ -111,6 +132,23 @@ def test_command_contains_options_and_redaction_hides_key() -> None:
     safe = _redact_args(cmd)
     assert "spak_secret_key_value" not in safe
     assert "[REDACTED]" in safe
+
+
+def test_setup_api_key_uses_bounded_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import spotify_playlist_manager.soloist as soloist_mod
+    from types import SimpleNamespace
+
+    captured: dict = {}
+
+    def fake_run(argv, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(soloist_mod.subprocess, "run", fake_run)
+    setup_api_key("spak_abc", binary="/tmp/fake-soloist")
+    assert captured["timeout"] == 30.0
 
 
 def test_setup_api_key_passes_key_via_stdin(tmp_path: Path) -> None:

@@ -232,9 +232,10 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        UMask = "0077";
       };
       script = ''
-        mkdir -p /run/spotify-playlist-manager
+        install -d -m 0700 /run/spotify-playlist-manager
         cat > /run/spotify-playlist-manager/.env <<'EOF'
         SPOTIFY_CLIENT_ID=${cfg.credentials.clientId}
         SPOTIFY_CLIENT_SECRET=${cfg.credentials.clientSecret}

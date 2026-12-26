@@ -12,10 +12,23 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
 def _artist_names(artists: Any) -> list[str]:
-    if not artists:
+    if not isinstance(artists, list):
         return []
-    return [a.get("name", "") for a in artists]  # type: ignore[union-attr]
+    names: list[str] = []
+    for artist in artists:
+        if isinstance(artist, dict):
+            name = artist.get("name")
+            if isinstance(name, str) and name:
+                names.append(name)
+    return names
 
 
 def _image_url(images: Any, *, target_width: int = 320) -> str:
@@ -123,7 +136,7 @@ class Track:
             artists=_artist_names(payload.get("artists")),
             album=album_data.get("name", "") if isinstance(album_data, dict) else "",
             uri=payload.get("uri") or "",
-            duration_ms=int(payload.get("duration_ms") or 0),
+            duration_ms=_safe_int(payload.get("duration_ms")),
             image_url=_image_url(
                 album_data.get("images") if isinstance(album_data, dict) else None
             ),
@@ -190,6 +203,8 @@ class Playlist:
 
     @classmethod
     def from_spotify(cls, data: dict[str, Any], tracks: list[Track] | None = None) -> "Playlist":
+        if not isinstance(data, dict):
+            data = {}
         owner = ""
         owner_data = data.get("owner")
         if isinstance(owner_data, dict):
@@ -342,18 +357,24 @@ class NowPlaying:
 
     @classmethod
     def from_spotify(cls, data: dict[str, Any]) -> "NowPlaying":
-        device = data.get("device") or {}
+        if not isinstance(data, dict):
+            data = {}
+        device = data.get("device")
+        if not isinstance(device, dict):
+            device = {}
+        item = data.get("item")
+        context = data.get("context")
         return cls(
-            track=Track.from_spotify(data.get("item") or {}),
+            track=Track.from_spotify(item if isinstance(item, dict) else {}),
             is_playing=bool(data.get("is_playing")),
-            progress_ms=int(data.get("progress_ms") or 0),
+            progress_ms=_safe_int(data.get("progress_ms")),
             device_id=str(device.get("id") or ""),
-            device_name=device.get("name", ""),
-            device_type=device.get("type", ""),
-            volume_percent=int(device.get("volume_percent") or 0),
+            device_name=str(device.get("name") or ""),
+            device_type=str(device.get("type") or ""),
+            volume_percent=min(100, _safe_int(device.get("volume_percent"))),
             shuffle=bool(data.get("shuffle_state")),
             repeat=str(data.get("repeat_state") or "off"),
-            context=PlaybackContext.from_spotify(data.get("context")),
+            context=PlaybackContext.from_spotify(context),
         )
 
     def to_dict(self) -> dict[str, Any]:

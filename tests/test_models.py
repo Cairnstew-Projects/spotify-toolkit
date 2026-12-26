@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from spotify_playlist_manager.models import Playlist, Track
+from spotify_playlist_manager.models import NowPlaying, Playlist, Track
 
 
 def test_track_from_flat_item() -> None:
@@ -141,3 +141,32 @@ def test_playlist_track_count_from_tracks_total() -> None:
         {"id": "p-2", "name": "Old shape", "tracks": {"total": 12}}
     )
     assert playlist.track_count == 12
+
+
+def test_malformed_spotify_payloads_are_tolerated() -> None:
+    track = Track.from_spotify(
+        {
+            "type": "track",
+            "id": "t1",
+            "name": "Song",
+            "artists": "not-a-list",
+            "album": "not-a-dict",
+            "duration_ms": "not-a-number",
+        }
+    )
+    assert track.artists == []
+    assert track.duration_ms == 0
+
+    now = NowPlaying.from_spotify(
+        {
+            "device": "not-a-dict",
+            "progress_ms": "bad",
+            "repeat_state": None,
+            "item": ["not-a-dict"],
+            "context": "bad",
+        }
+    )
+    assert now.device_name == ""
+    assert now.progress_ms == 0
+    assert now.repeat == "off"
+    assert now.track.id == ""
