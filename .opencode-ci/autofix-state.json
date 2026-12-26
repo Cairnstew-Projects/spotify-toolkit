@@ -31,6 +31,15 @@
           "ci": "green"
         }
       ]
+    },
+    "pr-5": {
+      "attempts": [
+        {
+          "issue": 5,
+          "at": "2026-12-26T07:23:12.836876734Z",
+          "outcome": "pending"
+        }
+      ]
     }
   },
   "events": [
@@ -62,6 +71,12 @@
       "type": "attempt",
       "fingerprint": "flow-harden",
       "at": "2026-12-26T07:17:56.67015635Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "pr-5",
+      "issue": 5,
+      "at": "2026-12-26T07:23:12.836876734Z"
     }
   ]
 }
