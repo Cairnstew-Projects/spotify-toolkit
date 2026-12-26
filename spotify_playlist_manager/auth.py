@@ -19,8 +19,9 @@ Three flows are supported:
 * ``"token"`` — takes an already-obtained access token string directly; a
   client is returned with no auth manager at all.
 
-The token is cached to disk (``.spotify-cache`` by default) and refreshing
-happens automatically on expiry.
+The token is cached under ``$XDG_CACHE_HOME/spotify-playlist-manager/token``
+by default (override with ``SPOTIFY_CACHE_PATH``) and refreshed automatically
+on expiry.
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ def _spotify_client(**kwargs: Any) -> spotipy.Spotify:
     return client
 
 DEFAULT_REDIRECT_URI = "http://127.0.0.1:8877/callback"
-DEFAULT_CACHE_PATH = ".spotify-cache"
+DEFAULT_CACHE_RELATIVE = Path("spotify-playlist-manager") / "token"
 
 # Enough scope to build + edit your own playlists, plus read live playback;
 # widen as needed.
@@ -72,6 +73,21 @@ DEFAULT_SCOPE = (
 )
 
 load_dotenv()
+
+
+def default_cache_path() -> Path:
+    """Return the OAuth token cache path.
+
+    ``SPOTIFY_CACHE_PATH`` overrides the default; otherwise the file lives
+    under ``$XDG_CACHE_HOME/spotify-playlist-manager/token`` (falling back to
+    ``~/.cache``), independent of the current working directory.
+    """
+    override = os.environ.get(ENV_CACHE_PATH, "").strip()
+    if override:
+        return Path(override).expanduser()
+    base = os.environ.get("XDG_CACHE_HOME", "").strip()
+    root = Path(base).expanduser() if base else Path.home() / ".cache"
+    return root / DEFAULT_CACHE_RELATIVE
 
 
 def _env_or_raise(name: str) -> str:
@@ -131,16 +147,16 @@ def client_from_env(flow: str = "user", **kwargs: Any) -> spotipy.Spotify:
     # Default: user-scoped PKCE flow. PKCE is a public-client flow — no
     # client secret is sent (and SpotifyPKCE 2.26 does not accept one).
     redirect_uri = os.environ.get(ENV_REDIRECT_URI, DEFAULT_REDIRECT_URI)
-    cache_path = os.environ.get(ENV_CACHE_PATH, DEFAULT_CACHE_PATH)
+    cache_path = default_cache_path()
     scope = kwargs.get("scope", os.environ.get("SPOTIFY_SCOPE", DEFAULT_SCOPE))
 
     # Log whether the cache exists (token reuse vs fresh auth).
-    cache_exists = Path(cache_path).exists()
+    cache_exists = cache_path.exists()
     log_event(
         _AUTH_LOG,
         "auth.pkce_init",
         cache_exists=cache_exists,
-        cache_path=cache_path,
+        cache_path=str(cache_path),
         redirect_uri=redirect_uri,
         scope=scope,
     )
@@ -160,7 +176,7 @@ def client_from_credentials(
     client_secret: str,
     redirect_uri: str = DEFAULT_REDIRECT_URI,
     scope: str = DEFAULT_SCOPE,
-    cache_path: str | Path = DEFAULT_CACHE_PATH,
+    cache_path: str | Path | None = None,
     flow: str = "user",
 ) -> spotipy.Spotify:
     """Build an authenticated client from explicit credential values.
@@ -170,6 +186,11 @@ def client_from_credentials(
     ``"user"`` flow only ``client_id`` and ``redirect_uri`` are used (PKCE);
     ``client_secret`` is required for the ``"app"`` flow.
     """
+    resolved_cache_path = (
+        Path(cache_path).expanduser()
+        if cache_path is not None
+        else default_cache_path()
+    )
     if flow == "app":
         log_event(
             _AUTH_LOG,
@@ -177,7 +198,7 @@ def client_from_credentials(
             flow=flow,
             redirect_uri=redirect_uri,
             scope=scope,
-            cache_path=str(cache_path),
+            cache_path=str(resolved_cache_path),
         )
         auth_manager = spotipy.SpotifyClientCredentials(
             client_id=client_id,
@@ -191,13 +212,13 @@ def client_from_credentials(
         flow=flow,
         redirect_uri=redirect_uri,
         scope=scope,
-        cache_path=str(cache_path),
+        cache_path=str(resolved_cache_path),
     )
     auth_manager = spotipy.SpotifyPKCE(
         client_id=client_id,
         redirect_uri=redirect_uri,
         scope=scope,
-        cache_handler=_cache_handler(cache_path),
+        cache_handler=_cache_handler(resolved_cache_path),
         open_browser=True,
     )
     return _spotify_client(auth_manager=auth_manager)
