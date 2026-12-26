@@ -1,0 +1,97 @@
+"""Offline tests for OAuth token cache path resolution."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from spotify_playlist_manager import auth
+
+
+def test_default_cache_path_uses_xdg_cache_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv(auth.ENV_CACHE_PATH, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert auth.default_cache_path() == (
+        tmp_path / "cache" / "spotify-playlist-manager" / "token"
+    )
+
+
+def test_default_cache_path_falls_back_to_home_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv(auth.ENV_CACHE_PATH, raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert auth.default_cache_path() == (
+        tmp_path / "home" / ".cache" / "spotify-playlist-manager" / "token"
+    )
+
+
+def test_default_cache_path_honours_explicit_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    override = tmp_path / "custom" / "token.json"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv(auth.ENV_CACHE_PATH, str(override))
+    assert auth.default_cache_path() == override
+
+
+def test_user_auth_passes_resolved_cache_path_to_cache_handler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    captured: dict[str, object] = {}
+    cache_dir = tmp_path / "cache"
+
+    class FakeCacheHandler:
+        def __init__(self, cache_path: str) -> None:
+            captured["handler_path"] = cache_path
+
+    class FakePKCE:
+        def __init__(self, **kwargs: object) -> None:
+            captured["pkce"] = kwargs
+
+    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "client-id")
+    monkeypatch.delenv(auth.ENV_CACHE_PATH, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_dir))
+    monkeypatch.setattr(auth, "CacheFileHandler", FakeCacheHandler)
+    monkeypatch.setattr(auth.spotipy, "SpotifyPKCE", FakePKCE)
+    monkeypatch.setattr(auth, "_spotify_client", lambda **kwargs: object())
+
+    auth.client_from_env(flow="user")
+
+    expected = str(cache_dir / "spotify-playlist-manager" / "token")
+    assert captured["handler_path"] == expected
+    assert captured["pkce"]["cache_handler"] is not None
+    assert (cache_dir / "spotify-playlist-manager").is_dir()
+
+
+def test_credentials_auth_defaults_to_xdg_and_honours_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    captured: list[str] = []
+
+    class FakeCacheHandler:
+        def __init__(self, cache_path: str) -> None:
+            captured.append(cache_path)
+
+    class FakePKCE:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+    monkeypatch.delenv(auth.ENV_CACHE_PATH, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(auth, "CacheFileHandler", FakeCacheHandler)
+    monkeypatch.setattr(auth.spotipy, "SpotifyPKCE", FakePKCE)
+    monkeypatch.setattr(auth, "_spotify_client", lambda **kwargs: object())
+
+    auth.client_from_credentials("client-id", "secret")
+    explicit = tmp_path / "explicit-token"
+    auth.client_from_credentials("client-id", "secret", cache_path=explicit)
+
+    assert captured == [
+        str(tmp_path / "cache" / "spotify-playlist-manager" / "token"),
+        str(explicit),
+    ]
