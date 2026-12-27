@@ -225,11 +225,17 @@ def apply_votes(
         )
         return []
 
-    results: list[tuple[str, str, int]] = []
+    applicable.sort(
+        key=lambda entry: (
+            -entry.votes,
+            track_positions.get(entry.track_id, 0),
+        )
+    )
+    results: list[tuple[str, str, int]] = [
+        (e.track_name, e.artist, e.votes) for e in applicable
+    ]
     moved = 0
     if dry_run:
-        for e in applicable:
-            results.append((e.track_name, e.artist, e.votes))
         log_event(
             _VOTES_LOG,
             "votes.apply",
@@ -240,14 +246,28 @@ def apply_votes(
         )
         return results
 
-    # Move tracks to top in vote order (highest first).
-    # move_to_top shifts everything else down, so processing highest-vote
-    # first and then lower ones naturally produces the right final order.
-    for entry in applicable:
-        if track_positions.get(entry.track_id, -1) != 0:
+    voted_ids = {entry.track_id for entry in applicable}
+    desired_order = [entry.track_id for entry in applicable] + [
+        track.id for track in playlist_tracks if track.id not in voted_ids
+    ]
+    if [track.id for track in playlist_tracks] != desired_order:
+        # Promote the lowest-voted applicable track first so each
+        # move_to_top places it above the tracks already promoted.
+        order = list(playlist_tracks)
+        for entry in reversed(applicable):
+            index = next(
+                (
+                    i
+                    for i, track in enumerate(order)
+                    if track.id == entry.track_id
+                ),
+                0,
+            )
+            if index == 0:
+                continue
             mgr.move_to_top(playlist_id, entry.track_id)
+            order.insert(0, order.pop(index))
             moved += 1
-        results.append((entry.track_name, entry.artist, entry.votes))
 
     log_event(
         _VOTES_LOG,
