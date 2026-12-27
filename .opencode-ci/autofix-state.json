@@ -46,6 +46,15 @@
           "ci": "green"
         }
       ]
+    },
+    "pr-7": {
+      "attempts": [
+        {
+          "issue": 7,
+          "at": "2026-12-27T07:21:25.562599473Z",
+          "outcome": "pending"
+        }
+      ]
     }
   },
   "events": [
@@ -96,6 +105,12 @@
       "type": "attempt",
       "fingerprint": "flow-feature",
       "at": "2026-12-27T07:15:45.228616086Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "pr-7",
+      "issue": 7,
+      "at": "2026-12-27T07:21:25.562599473Z"
     }
   ]
 }
