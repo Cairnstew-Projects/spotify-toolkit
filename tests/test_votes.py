@@ -103,7 +103,61 @@ def _make_fake_manager(track_ids: list[str]) -> MagicMock:
     return mgr
 
 
+class _OrderedFakeManager:
+    """Fake manager whose move_to_top updates the playlist order."""
+
+    def __init__(self, track_ids: list[str]) -> None:
+        self.order = list(track_ids)
+
+    def tracks(self, ref: str) -> list[Track]:
+        return [_make_track(tid, f"Song {tid}") for tid in self.order]
+
+    def move_to_top(self, ref: str, track: str) -> int:
+        if track in self.order:
+            self.order.remove(track)
+            self.order.insert(0, track)
+        return 0
+
+
 class TestApplyVotes:
+    def test_apply_orders_all_voted_tracks_highest_first(
+        self, tmp_store: VoteStore
+    ) -> None:
+        tmp_store.upvote("pl1", "track_a", _make_track("track_a", "Song A"))
+        tmp_store.upvote("pl1", "track_b", _make_track("track_b", "Song B"))
+        tmp_store.upvote("pl1", "track_b", _make_track("track_b", "Song B"))
+        tmp_store.upvote("pl1", "track_c", _make_track("track_c", "Song C"))
+        tmp_store.upvote("pl1", "track_c", _make_track("track_c", "Song C"))
+        tmp_store.upvote("pl1", "track_c", _make_track("track_c", "Song C"))
+
+        mgr = _OrderedFakeManager(["track_a", "track_b", "track_c"])
+        results = apply_votes(mgr, tmp_store, "pl1")  # type: ignore[arg-type]
+
+        assert [name for name, _artist, _votes in results] == [
+            "Song C",
+            "Song B",
+            "Song A",
+        ]
+        assert mgr.order == ["track_c", "track_b", "track_a"]
+
+    def test_apply_ties_preserve_playlist_order(self, tmp_store: VoteStore) -> None:
+        # Insert votes in an order different from the playlist order.
+        tmp_store.upvote("pl1", "track_c", _make_track("track_c", "Song C"))
+        tmp_store.upvote("pl1", "track_c", _make_track("track_c", "Song C"))
+        tmp_store.upvote("pl1", "track_a", _make_track("track_a", "Song A"))
+        tmp_store.upvote("pl1", "track_a", _make_track("track_a", "Song A"))
+        tmp_store.upvote("pl1", "track_b", _make_track("track_b", "Song B"))
+
+        mgr = _OrderedFakeManager(["track_a", "track_b", "track_c"])
+        results = apply_votes(mgr, tmp_store, "pl1")  # type: ignore[arg-type]
+
+        assert [name for name, _artist, _votes in results] == [
+            "Song A",
+            "Song C",
+            "Song B",
+        ]
+        assert mgr.order == ["track_a", "track_c", "track_b"]
+
     def test_apply_moves_highest_to_top(self, tmp_store: VoteStore) -> None:
         # Playlist: [A, B, C]  Votes: C=3, A=1
         tmp_store.upvote("pl1", "track_c", _make_track("track_c", "Song C"))
