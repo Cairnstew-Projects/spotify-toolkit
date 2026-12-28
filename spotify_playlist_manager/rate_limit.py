@@ -50,7 +50,6 @@ import json
 import logging
 import math
 import os
-import tempfile
 import threading
 import time
 from collections import deque
@@ -61,6 +60,7 @@ from typing import Any, Callable, Mapping, Protocol, TypeVar
 
 from .errors import RateLimitCooldownError
 from .logging_config import log_event
+from .store_io import atomic_write_text, file_lock
 
 try:  # POSIX advisory locking (Linux/macOS); no-op fallback elsewhere.
     import fcntl
@@ -302,24 +302,19 @@ class _FileStore:
                 os.chmod(parent, 0o700)
             except OSError:
                 pass
-        lock_fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        with os.fdopen(lock_fd, "a+", encoding="utf-8") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        with file_lock(self.lock_path):
+            state = self._load()
+            result = fn(state)
             try:
-                state = self._load()
-                result = fn(state)
-                try:
-                    self._save(state)
-                except OSError as exc:
-                    log_event(
-                        _RATE_LIMIT_LOG,
-                        "rate_limit.state_write_error",
-                        path=str(self.path),
-                        error=str(exc),
-                    )
-                return result
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                self._save(state)
+            except OSError as exc:
+                log_event(
+                    _RATE_LIMIT_LOG,
+                    "rate_limit.state_write_error",
+                    path=str(self.path),
+                    error=str(exc),
+                )
+            return result
 
     def _load(self) -> _RateLimitState:
         try:
@@ -338,21 +333,10 @@ class _FileStore:
         return _RateLimitState.from_dict(data)
 
     def _save(self, state: _RateLimitState) -> None:
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=".rate-limit-", suffix=".tmp", dir=str(self.path.parent)
+        payload = json.dumps(
+            state.to_dict(), sort_keys=True, separators=(",", ":")
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(state.to_dict(), handle, sort_keys=True, separators=(",", ":"))
-                handle.flush()
-            os.chmod(tmp_name, 0o600)
-            os.replace(tmp_name, self.path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+        atomic_write_text(self.path, payload)
 
 
 class RateLimitGuard:

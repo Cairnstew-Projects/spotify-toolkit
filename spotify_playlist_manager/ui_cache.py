@@ -18,17 +18,16 @@ guarded by a sibling ``.lock`` file because the QML backend can run
 
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import os
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 from .logging_config import log_event
+from .store_io import atomic_write_text, file_lock
 
 _LOG = logging.getLogger("spotify_playlist_manager.ui_cache")
 
@@ -164,14 +163,9 @@ class UICache:
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self._path.with_name(self._path.name + ".lock")
-        with open(lock_path, "a+", encoding="utf-8") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        with file_lock(lock_path):
+            yield
 
     def _read_entries_unlocked(self) -> dict[str, Any]:
         try:
@@ -198,20 +192,7 @@ class UICache:
     def _write_entries_unlocked(self, entries: dict[str, Any]) -> None:
         document = {"version": 1, "entries": entries}
         payload = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{self._path.name}.", dir=str(self._path.parent)
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-            os.chmod(tmp_name, 0o600)
-            os.replace(tmp_name, self._path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+        atomic_write_text(self._path, payload)
 
 
 __all__ = [

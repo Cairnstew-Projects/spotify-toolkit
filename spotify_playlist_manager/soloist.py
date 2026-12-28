@@ -40,6 +40,7 @@ DEFAULT_LOG_PATH = "soloist.log"
 DEFAULT_WS = "127.0.0.1:0"
 STARTUP_WAIT = 15.0
 EXIT_BUILD_EXPIRED = 10
+SETUP_API_KEY_TIMEOUT = 30.0
 
 
 class SoloistError(SpotifyPlaylistError):
@@ -106,20 +107,7 @@ def default_cache_dir() -> Path:
 
 def _redact_args(args: list[str]) -> list[str]:
     """Redact ``-k/--api-key`` values and ``spak_`` tokens from argv."""
-    safe = RedactionFilter.redact_argv(args)
-    out: list[str] = []
-    skip = False
-    for item in safe:
-        if skip:
-            out.append("[REDACTED]")
-            skip = False
-            continue
-        if item in ("-k", "--api-key"):
-            out.append(item)
-            skip = True
-        else:
-            out.append(item)
-    return out
+    return RedactionFilter.redact_argv(args)
 
 
 @dataclass(slots=True)
@@ -548,8 +536,21 @@ def setup_api_key(
             input=key,
             capture_output=True,
             text=True,
+            timeout=SETUP_API_KEY_TIMEOUT,
             check=False,
         )
+    except subprocess.TimeoutExpired as exc:
+        log_event(
+            _SOLOIST_LOG,
+            "soloist.setup_api_key_failed",
+            level="ERROR",
+            data_path=str(data),
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
+        raise SoloistError(
+            f"soloist setup-api-key timed out after {SETUP_API_KEY_TIMEOUT:g}s"
+        ) from exc
     except Exception as exc:
         log_event(
             _SOLOIST_LOG,

@@ -10,11 +10,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
 import threading
 from pathlib import Path
 
 from .logging_config import log_event
+from .store_io import atomic_write_text
 
 _LOG = logging.getLogger("spotify_playlist_manager.ui_state")
 
@@ -136,21 +136,8 @@ class UIStateStore:
 
     def _save(self) -> None:
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=f".{self._path.name}.", dir=self._path.parent
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(self._data, handle, indent=2, sort_keys=True)
-                    handle.write("\n")
-                os.replace(tmp_name, self._path)
-            except BaseException:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
+            payload = json.dumps(self._data, indent=2, sort_keys=True) + "\n"
+            atomic_write_text(self._path, payload)
         except OSError as exc:
             # UI state is a convenience; a read-only or missing state dir must
             # never break playlist browsing or playback.

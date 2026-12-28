@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from spotify_playlist_manager import soloist as soloist_mod
 from spotify_playlist_manager.soloist import (
     SoloistDevice,
     SoloistError,
@@ -129,6 +131,15 @@ def test_setup_api_key_passes_key_via_stdin(tmp_path: Path) -> None:
     assert "setup-api-key" in captured
     assert "--data-dir" in captured
     assert "spak_abc" in captured
+
+
+def test_setup_api_key_times_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def fake_run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=kwargs.get("timeout", 0))
+
+    monkeypatch.setattr(soloist_mod.subprocess, "run", fake_run)
+    with pytest.raises(SoloistError, match="timed out"):
+        setup_api_key("spak_abc", data_dir=tmp_path / "data", binary="/fake/soloist")
 
 
 def test_daemon_start_discover_ctl_and_stop(tmp_path: Path) -> None:

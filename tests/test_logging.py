@@ -92,6 +92,29 @@ class TestRedactionFilter:
         assert "another_value_123" not in rec.msg
         assert rec.msg.count("[REDACTED]") >= 2
 
+    def test_masks_equals_form_secret_flags(self) -> None:
+        rec = self._make_record(
+            "args: --password=hunter2 --api-key=plainkey -k=shortkey"
+        )
+        self.filt.filter(rec)
+        for secret in ("hunter2", "plainkey", "shortkey"):
+            assert secret not in rec.msg
+        assert rec.msg.count("[REDACTED]") >= 3
+
+    def test_masks_api_key_in_extra_fields_list(self) -> None:
+        rec = self._make_record(
+            "soloist started",
+            extra={"argv": ["soloist", "-k", "plainkey", "--name", "Kitchen"]},
+        )
+        self.filt.filter(rec)
+        assert getattr(rec, "argv") == [
+            "soloist",
+            "-k",
+            "[REDACTED]",
+            "--name",
+            "Kitchen",
+        ]
+
     # -- password in extra fields (list of args, like a subprocess argv) --
 
     def test_masks_password_in_extra_fields_list(self) -> None:
@@ -157,6 +180,23 @@ class TestRedactionFilter:
         argv = ["librespot", "--name", "kitchen", "--backend", "pulseaudio"]
         result = RedactionFilter.redact_argv(argv)
         assert result == argv
+
+    def test_redact_argv_masks_equals_and_attached_forms(self) -> None:
+        argv = [
+            "soloist",
+            "--password=hunter2",
+            "--api-key=plainkey",
+            "-k=shortkey",
+            "-kattached",
+        ]
+        result = RedactionFilter.redact_argv(argv)
+        joined = " ".join(result)
+        for secret in ("hunter2", "plainkey", "shortkey", "attached"):
+            assert secret not in joined
+        assert result[1] == "--password=[REDACTED]"
+        assert result[2] == "--api-key=[REDACTED]"
+        assert result[3] == "-k=[REDACTED]"
+        assert result[4] == "-k[REDACTED]"
 
     def test_redact_argv_empty(self) -> None:
         assert RedactionFilter.redact_argv([]) == []

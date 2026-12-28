@@ -51,11 +51,14 @@ from typing import Any
 # Each entry is a compiled regex.  The redaction filter replaces matched spans
 # with ``[REDACTED]``.  Patterns are ordered so that more-specific ones run
 # first (e.g. ``--password`` before the generic ``access_token`` match).
+_SECRET_ARGV_FLAGS = ("--password", "--api-key", "-k")
+
 _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
-    # librespot --password <value>  (handled first in the loop)
-    re.compile(r"(--password)(\s+)(\S+)"),
+    # librespot --password <value> / --password=<value>
+    re.compile(r"(--password)(\s+|=)(\S+)"),
     # Spotify Soloist API keys (flag form and raw token form)
-    re.compile(r"(?i)(--api-key)\s+\S+"),
+    re.compile(r"(?i)(--api-key)(\s+|=)\S+"),
+    re.compile(r"(?i)(?<!\w)(-k)(\s+|=)\S+"),
     re.compile(r"\bspak_[A-Za-z0-9_-]+"),
     # Spotify secrets in env / .env lines  —  ``client_secret=VALUE``
     re.compile(r"(?i)(client[_-]?secret)\s*[=:]\s*\S+"),
@@ -131,7 +134,11 @@ class RedactionFilter(logging.Filter):
             items = list(val)
             while i < len(items):
                 item = items[i]
-                if isinstance(item, str) and item == "--password" and i + 1 < len(items):
+                if (
+                    isinstance(item, str)
+                    and item in _SECRET_ARGV_FLAGS
+                    and i + 1 < len(items)
+                ):
                     out.append(item)
                     out.append(self._PASSWORD_PLACEHOLDER)
                     i += 2  # skip the value
@@ -164,12 +171,25 @@ class RedactionFilter(logging.Filter):
             if skip_next:
                 skip_next = False
                 continue
-            if arg in ("--password", "--api-key", "-k") and i + 1 < len(argv):
+            if arg in _SECRET_ARGV_FLAGS and i + 1 < len(argv):
                 out.append(arg)
                 out.append(cls._PASSWORD_PLACEHOLDER)
                 skip_next = True
+                continue
+            matched_prefix = next(
+                (
+                    flag
+                    for flag in _SECRET_ARGV_FLAGS
+                    if arg.lower().startswith(f"{flag}=")
+                ),
+                None,
+            )
+            if matched_prefix is not None:
+                out.append(arg[: len(matched_prefix) + 1] + cls._PASSWORD_PLACEHOLDER)
+            elif arg.startswith("-k") and not arg.startswith("--") and len(arg) > 2:
+                out.append("-k" + cls._PASSWORD_PLACEHOLDER)
             else:
-                out.append(arg)
+                out.append(cls._redact(arg))
         return out
 
 
