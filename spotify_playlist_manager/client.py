@@ -324,11 +324,17 @@ class PlaylistManager:
         ----------
         fetch_tracks:
             If True, also populate ``Playlist.tracks``.
+
+        Raises :class:`PlaylistNotFoundError` only for an HTTP 404; rate
+        limits and other API/network errors propagate unchanged so callers can
+        show the real failure and stale-cache fallback can log it accurately.
         """
         playlist_id = playlist_id_from_ref(ref)
         try:
             data = self.client.playlist(playlist_id)
-        except Exception as exc:  # spotipy raises spotipy.exceptions.SpotifyException
+        except spotipy.SpotifyException as exc:
+            if exc.http_status != 404:
+                raise
             raise PlaylistNotFoundError(f"Playlist not found: {ref!r}") from exc
 
         playlist = Playlist.from_spotify(data)
