@@ -94,10 +94,11 @@ class TestRedactionFilter:
 
     def test_masks_equals_form_secret_flags(self) -> None:
         rec = self._make_record(
-            "args: --password=hunter2 --api-key=plainkey -k=shortkey"
+            "args: --password=hunter2 --PASSWORD=CASEsecret "
+            "--api-key=plainkey -k=shortkey"
         )
         self.filt.filter(rec)
-        for secret in ("hunter2", "plainkey", "shortkey"):
+        for secret in ("hunter2", "CASEsecret", "plainkey", "shortkey"):
             assert secret not in rec.msg
         assert rec.msg.count("[REDACTED]") >= 3
 

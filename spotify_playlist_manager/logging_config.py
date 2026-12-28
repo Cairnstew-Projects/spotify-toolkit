@@ -55,7 +55,7 @@ _SECRET_ARGV_FLAGS = ("--password", "--api-key", "-k")
 
 _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
     # librespot --password <value> / --password=<value>
-    re.compile(r"(--password)(\s+|=)(\S+)"),
+    re.compile(r"(?i)(--password)(\s+|=)(\S+)"),
     # Spotify Soloist API keys (flag form and raw token form)
     re.compile(r"(?i)(--api-key)(\s+|=)\S+"),
     re.compile(r"(?i)(?<![-\w])(-k)(?:\s+|=)?\S+"),
