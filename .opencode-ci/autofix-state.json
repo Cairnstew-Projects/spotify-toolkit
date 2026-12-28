@@ -55,6 +55,15 @@
         }
       ]
     },
+    "pr-6": {
+      "attempts": [
+        {
+          "issue": 6,
+          "at": "2026-12-28T08:15:19.169640691Z",
+          "outcome": "pending"
+        }
+      ]
+    },
     "pr-7": {
       "attempts": [
         {
@@ -154,6 +163,12 @@
       "fingerprint": "pr-8",
       "issue": 8,
       "at": "2026-12-28T08:12:39.136535802Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "pr-6",
+      "issue": 6,
+      "at": "2026-12-28T08:15:19.169640691Z"
     }
   ]
 }
