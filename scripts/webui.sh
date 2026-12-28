@@ -41,7 +41,7 @@ PY
 
 pid_alive() {
   local pid="${1:-}"
-  [[ -n "$pid" ]] || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
   if [[ -r "/proc/$pid/cmdline" ]]; then
     tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "spotify_playlist_manager.webapp" || return 1

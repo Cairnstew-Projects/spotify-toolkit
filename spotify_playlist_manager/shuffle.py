@@ -19,12 +19,10 @@ through ``soloist ctl add-to-queue``.  The playing playlist context is preserved
 
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import os
 import random
-import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -34,6 +32,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .logging_config import log_event
 from .models import NowPlaying, Track
+from .store_io import atomic_write_text, file_lock
 
 _SHUFFLE_LOG = logging.getLogger("spotify_playlist_manager.shuffle")
 
@@ -371,14 +370,9 @@ class ShufflePlanStore:
 
     @contextmanager
     def locked(self):
-        self._path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self._path.with_name(self._path.name + ".lock")
-        with open(lock_path, "a+", encoding="utf-8") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        with file_lock(lock_path):
+            yield
 
     def read(self) -> ShufflePlan:
         with self.locked():
@@ -420,20 +414,7 @@ class ShufflePlanStore:
         plan.updated_at = datetime.now(timezone.utc).isoformat()
         payload = json.dumps(plan.to_dict(), indent=2, sort_keys=True) + "\n"
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=f".{self._path.name}.", dir=self._path.parent
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(payload)
-                os.replace(tmp_name, self._path)
-            except BaseException:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
+            atomic_write_text(self._path, payload)
         except OSError as exc:
             log_event(
                 _SHUFFLE_LOG,

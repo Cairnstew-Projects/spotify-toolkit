@@ -102,14 +102,27 @@ def _env_or_raise(name: str) -> str:
 
 
 def _cache_handler(cache_path: str | Path) -> CacheFileHandler:
+    path = Path(cache_path)
     log_event(
         _AUTH_LOG,
         "auth.cache_handler",
         level="DEBUG",
-        cache_path=str(cache_path),
+        cache_path=str(path),
     )
-    Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
-    return CacheFileHandler(cache_path=str(cache_path))
+    created = not path.parent.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if created:
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError as exc:
+            log_event(
+                _AUTH_LOG,
+                "auth.cache_permissions_failed",
+                level="WARNING",
+                cache_path=str(path),
+                error=str(exc),
+            )
+    return CacheFileHandler(cache_path=str(path))
 
 
 def client_from_env(flow: str = "user", **kwargs: Any) -> spotipy.Spotify:
