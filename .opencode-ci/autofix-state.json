@@ -65,6 +65,15 @@
           "ci": "green"
         }
       ]
+    },
+    "pr-8": {
+      "attempts": [
+        {
+          "issue": 8,
+          "at": "2026-12-28T08:12:39.136535802Z",
+          "outcome": "pending"
+        }
+      ]
     }
   },
   "events": [
@@ -139,6 +148,12 @@
       "type": "attempt",
       "fingerprint": "flow-harden",
       "at": "2026-12-28T08:07:53.1765717Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "pr-8",
+      "issue": 8,
+      "at": "2026-12-28T08:12:39.136535802Z"
     }
   ]
 }
