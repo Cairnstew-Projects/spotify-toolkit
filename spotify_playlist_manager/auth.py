@@ -109,17 +109,19 @@ def _cache_handler(cache_path: str | Path) -> CacheFileHandler:
         level="DEBUG",
         cache_path=str(path),
     )
+    created = not path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path.parent, 0o700)
-    except OSError as exc:
-        log_event(
-            _AUTH_LOG,
-            "auth.cache_permissions_failed",
-            level="WARNING",
-            cache_path=str(path),
-            error=str(exc),
-        )
+    if created:
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError as exc:
+            log_event(
+                _AUTH_LOG,
+                "auth.cache_permissions_failed",
+                level="WARNING",
+                cache_path=str(path),
+                error=str(exc),
+            )
     return CacheFileHandler(cache_path=str(path))
 
 

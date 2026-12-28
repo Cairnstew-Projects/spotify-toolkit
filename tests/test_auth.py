@@ -70,6 +70,16 @@ def test_user_auth_passes_resolved_cache_path_to_cache_handler(
     assert token_dir.stat().st_mode & 0o777 == 0o700
 
 
+def test_cache_handler_leaves_existing_parent_mode_unchanged(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o755)
+
+    auth._cache_handler(shared / "token")
+
+    assert shared.stat().st_mode & 0o777 == 0o755
+
+
 def test_credentials_auth_defaults_to_xdg_and_honours_override(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

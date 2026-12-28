@@ -58,7 +58,7 @@ _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(--password)(\s+|=)(\S+)"),
     # Spotify Soloist API keys (flag form and raw token form)
     re.compile(r"(?i)(--api-key)(\s+|=)\S+"),
-    re.compile(r"(?i)(?<!\w)(-k)(\s+|=)\S+"),
+    re.compile(r"(?i)(?<![-\w])(-k)(?:\s+|=)?\S+"),
     re.compile(r"\bspak_[A-Za-z0-9_-]+"),
     # Spotify secrets in env / .env lines  —  ``client_secret=VALUE``
     re.compile(r"(?i)(client[_-]?secret)\s*[=:]\s*\S+"),
@@ -136,7 +136,7 @@ class RedactionFilter(logging.Filter):
                 item = items[i]
                 if (
                     isinstance(item, str)
-                    and item in _SECRET_ARGV_FLAGS
+                    and item.lower() in _SECRET_ARGV_FLAGS
                     and i + 1 < len(items)
                 ):
                     out.append(item)
@@ -171,7 +171,7 @@ class RedactionFilter(logging.Filter):
             if skip_next:
                 skip_next = False
                 continue
-            if arg in _SECRET_ARGV_FLAGS and i + 1 < len(argv):
+            if arg.lower() in _SECRET_ARGV_FLAGS and i + 1 < len(argv):
                 out.append(arg)
                 out.append(cls._PASSWORD_PLACEHOLDER)
                 skip_next = True
@@ -186,7 +186,11 @@ class RedactionFilter(logging.Filter):
             )
             if matched_prefix is not None:
                 out.append(arg[: len(matched_prefix) + 1] + cls._PASSWORD_PLACEHOLDER)
-            elif arg.startswith("-k") and not arg.startswith("--") and len(arg) > 2:
+            elif (
+                arg.lower().startswith("-k")
+                and not arg.startswith("--")
+                and len(arg) > 2
+            ):
                 out.append("-k" + cls._PASSWORD_PLACEHOLDER)
             else:
                 out.append(cls._redact(arg))

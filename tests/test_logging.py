@@ -115,6 +115,16 @@ class TestRedactionFilter:
             "Kitchen",
         ]
 
+    def test_masks_attached_and_case_variant_flags_in_extra_list(self) -> None:
+        rec = self._make_record(
+            "soloist started",
+            extra={"argv": ["soloist", "-kattached", "--API-KEY", "plainkey"]},
+        )
+        self.filt.filter(rec)
+        joined = " ".join(getattr(rec, "argv"))
+        assert "attached" not in joined
+        assert "plainkey" not in joined
+
     # -- password in extra fields (list of args, like a subprocess argv) --
 
     def test_masks_password_in_extra_fields_list(self) -> None:
@@ -197,6 +207,8 @@ class TestRedactionFilter:
         assert result[2] == "--api-key=[REDACTED]"
         assert result[3] == "-k=[REDACTED]"
         assert result[4] == "-k[REDACTED]"
+        upper = RedactionFilter.redact_argv(["--API-KEY", "plainkey"])
+        assert upper == ["--API-KEY", "[REDACTED]"]
 
     def test_redact_argv_empty(self) -> None:
         assert RedactionFilter.redact_argv([]) == []
