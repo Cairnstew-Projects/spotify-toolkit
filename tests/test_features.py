@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+import spotipy
+
 from spotify_playlist_manager import PlaylistManager
+from spotify_playlist_manager.errors import PlaylistNotFoundError, RateLimitCooldownError
+from spotify_playlist_manager.rate_limit import RateLimitGuard
 from spotify_playlist_manager.live import PlayingPlaylist, playing_playlist
 from spotify_playlist_manager.models import NowPlaying, PlaybackContext, Playlist, Track
 
@@ -145,3 +150,47 @@ class TestPlayingPlaylist:
         fake_client.current_playback.return_value = None
         real_mgr = PlaylistManager(fake_client)
         assert real_mgr.playing_playlist() is None
+
+
+class _PlaylistErrorClient:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls: list[str] = []
+
+    def playlist(self, playlist_id: str):
+        self.calls.append(playlist_id)
+        raise self.error
+
+
+class TestPlaylistErrors:
+    def _manager(self, error: Exception) -> tuple[PlaylistManager, _PlaylistErrorClient]:
+        client = _PlaylistErrorClient(error)
+        manager = PlaylistManager(
+            client,  # type: ignore[arg-type]
+            rate_limit=RateLimitGuard(enabled=False),
+        )
+        return manager, client
+
+    def test_404_is_reported_as_playlist_not_found(self) -> None:
+        error = spotipy.SpotifyException(404, -1, "Not found")
+        manager, client = self._manager(error)
+        with pytest.raises(PlaylistNotFoundError, match=PLAYLIST_ID) as excinfo:
+            manager.playlist(PLAYLIST_ID)
+        assert excinfo.value.__cause__ is error
+        assert client.calls == [PLAYLIST_ID]
+
+    def test_rate_limit_cooldown_propagates_unchanged(self) -> None:
+        error = RateLimitCooldownError(3600, reason="QUOTA_EXCEEDED")
+        manager, _ = self._manager(error)
+        with pytest.raises(RateLimitCooldownError) as excinfo:
+            manager.playlist(PLAYLIST_ID)
+        assert excinfo.value is error
+
+    def test_other_spotify_errors_propagate_unchanged(self) -> None:
+        error = spotipy.SpotifyException(
+            429, -1, "rate limited", headers={"Retry-After": "30"}
+        )
+        manager, _ = self._manager(error)
+        with pytest.raises(spotipy.SpotifyException) as excinfo:
+            manager.playlist(PLAYLIST_ID)
+        assert excinfo.value is error
