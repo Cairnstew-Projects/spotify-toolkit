@@ -349,7 +349,8 @@ all library reads go through `LibraryService`
   cache, so applying a smart mode does not re-fetch the playlist or top tracks
   each time.
 
-The tab's refresh button passes `--refresh` to bypass the freshness check. The
+The tab's refresh buttons pass `--refresh` to bypass the freshness check for
+the current playlist or search results. The
 shared rate-limit guard also fails fast with `RateLimitCooldownError` when the
 wait exceeds 5 seconds (for example Spotify's multi-hour `QUOTA_EXCEEDED`
 window), so the UI shows the retry delay instead of hanging on “Loading
