@@ -36,8 +36,10 @@ Item {
             return;
         if (root.viewMode === "ratings")
             backend.loadRatings();
+        else if (root.viewMode === "search")
+            backend.search(root.searchQuery, true);
         else if (root.selectedPlaylistId)
-            backend.loadPlaylist(backend.selectedPlaylistId);
+            backend.loadPlaylist(backend.selectedPlaylistId, true);
     }
 
     BackgroundShapes {
