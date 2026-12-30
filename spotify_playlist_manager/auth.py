@@ -26,6 +26,7 @@ on expiry.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 from pathlib import Path
@@ -102,17 +103,38 @@ def _env_or_raise(name: str) -> str:
 def _ensure_private_cache_file(path: Path) -> None:
     """Create or tighten the token cache file to owner-only permissions."""
     try:
+        if path.is_symlink():
+            log_event(
+                _AUTH_LOG,
+                "auth.cache_symlink_removed",
+                level="WARNING",
+                cache_path=str(path),
+            )
+            path.unlink()
         flags = (
             os.O_WRONLY
             | os.O_CREAT
             | getattr(os, "O_NOFOLLOW", 0)
             | getattr(os, "O_NONBLOCK", 0)
         )
-        fd = os.open(path, flags, 0o600)
+        try:
+            fd = os.open(path, flags, 0o600)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP and path.is_symlink():
+                log_event(
+                    _AUTH_LOG,
+                    "auth.cache_symlink_removed",
+                    level="WARNING",
+                    cache_path=str(path),
+                )
+                path.unlink()
+                fd = os.open(path, flags, 0o600)
+            else:
+                raise
         try:
             os.fchmod(fd, 0o600)
             if os.fstat(fd).st_size == 0:
-                os.write(fd, b"{}")
+                os.write(fd, b"null")
         finally:
             os.close(fd)
     except OSError as exc:

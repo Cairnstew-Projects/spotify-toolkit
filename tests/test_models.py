@@ -162,6 +162,9 @@ def test_malformed_track_payload_is_tolerated() -> None:
     assert track.uri == ""
     assert track.duration_ms == 0
 
+    infinite = Track.from_spotify({"type": "track", "duration_ms": float("inf")})
+    assert infinite.duration_ms == 0
+
 
 def test_malformed_playlist_payload_is_tolerated() -> None:
     playlist = Playlist.from_spotify({"id": 7, "tracks": {"total": "bad"}})

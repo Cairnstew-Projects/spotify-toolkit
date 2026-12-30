@@ -71,7 +71,7 @@ def test_user_auth_passes_resolved_cache_path_to_cache_handler(
     token_file = token_dir / "token"
     assert token_file.is_file()
     assert token_file.stat().st_mode & 0o777 == 0o600
-    assert token_file.read_text(encoding="utf-8") == "{}"
+    assert token_file.read_text(encoding="utf-8") == "null"
 
 
 def test_cache_handler_tightens_existing_token_permissions(tmp_path: Path) -> None:
@@ -91,10 +91,13 @@ def test_cache_handler_does_not_follow_symlinked_token(tmp_path: Path) -> None:
     token = tmp_path / "token"
     token.symlink_to(target)
 
-    auth._cache_handler(token)
+    handler = auth._cache_handler(token)
 
     assert target.stat().st_mode & 0o777 == 0o644
     assert target.read_text(encoding="utf-8") == "keep"
+    assert not token.is_symlink()
+    assert token.stat().st_mode & 0o777 == 0o600
+    assert handler.get_cached_token() is None
 
 
 def test_cache_handler_leaves_existing_parent_mode_unchanged(tmp_path: Path) -> None:
