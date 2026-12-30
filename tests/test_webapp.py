@@ -195,6 +195,37 @@ def test_build_rating_metadata_for_selected_playlist_track() -> None:
     assert metadata["current_playing_track_id"] == "t1"
 
 
+def test_sync_playlist_ratings_updates_cached_desktop_playlist(
+    monkeypatch, tmp_path
+) -> None:
+    from spotify_playlist_manager.ratings import RatingStore
+    from spotify_playlist_manager.ui_cache import UICache
+    from spotify_playlist_manager.webapp import sync_playlist_ratings
+
+    cache_path = tmp_path / "ui-cache.json"
+    monkeypatch.setenv("SPM_UI_CACHE_PATH", str(cache_path))
+    a = Track(id="a" * 22, name="A", uri="spotify:track:" + "a" * 22)
+    b = Track(id="b" * 22, name="B", uri="spotify:track:" + "b" * 22)
+    UICache(cache_path).store(
+        "playlist:pl123",
+        {
+            "playlist": {"id": "pl123", "name": "Mix", "track_count": 2},
+            "tracks": [a.to_dict(), b.to_dict()],
+        },
+    )
+    store = RatingStore(tmp_path / "ratings.json")
+    store.set_rating(b, 9)
+    manager = MagicMock()
+    manager.tracks.return_value = [a, b]
+
+    result = sync_playlist_ratings(manager, store, "pl123")
+
+    assert result.changed is True
+    manager.replace_tracks.assert_called_once_with("pl123", [b.uri, a.uri])
+    cached = UICache(cache_path).lookup("playlist:pl123")[0]
+    assert [track["id"] for track in cached["tracks"]] == [b.id, a.id]
+
+
 def test_main_wires_cli_arguments(monkeypatch, tmp_path) -> None:
     from spotify_playlist_manager import webapp
 
