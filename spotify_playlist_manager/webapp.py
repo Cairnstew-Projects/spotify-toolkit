@@ -27,6 +27,7 @@ from typing import Any
 import spotipy
 
 from .client import PlaylistManager
+from .library import LibraryService
 from .live import current_playlist
 from .logging_config import default_log_path, log_event, setup_logging
 from .models import NowPlaying, Playlist, Track
@@ -259,6 +260,20 @@ def build_rating_metadata(
         "playlist_position": playlist_position,
         "selected_from_playlist": bool(manual_selection),
     }
+
+
+def sync_playlist_ratings(
+    manager: PlaylistManager,
+    store: RatingStore,
+    playlist_id: str,
+):
+    """Reorder a playlist by rating and refresh the shared desktop cache."""
+    result = apply_ratings(manager, store, playlist_id)
+    if result.changed:
+        LibraryService(manager).update_playlist_tracks(
+            result.playlist_id, result.ordered
+        )
+    return result
 
 
 def build_page(
@@ -553,7 +568,7 @@ def build_page(
             )
             try:
                 result = await run.io_bound(
-                    apply_ratings, manager, store, playlist.id
+                    sync_playlist_ratings, manager, store, playlist.id
                 )
             except Exception as exc:  # noqa: BLE001 - shown in a toast
                 log_event(

@@ -341,16 +341,18 @@ all library reads go through `LibraryService`
   query and limit).
 - A failed fetch (including a 429 `RateLimitCooldownError`) falls back to the
   stale cached payload; ratings are re-applied from `ratings.json` on cache
-  hits. `ui sync` and `ratings sync` update the cached playlist track order
-  after a successful rewrite; CLI playlist mutations (`add`, `remove`, `move`,
-  `up`, `down`, `create`, `delete`, `votes apply`) invalidate the affected
-  cached entries instead of leaving stale data.
+  hits. `ui sync`, `ratings sync`, and the web app's **Sync ratings** action
+  update the cached playlist track order after a successful rewrite; CLI
+  playlist mutations (`add`, `remove`, `move`, `up`, `down`, `create`,
+  `delete`, `votes apply`) invalidate the affected cached entries instead of
+  leaving stale data.
 - Smart shuffle reads the playing playlist and top tracks through the same
   cache, so applying a smart mode does not re-fetch the playlist or top tracks
   each time.
 
 The tab's refresh buttons pass `--refresh` to bypass the freshness check for
-the current playlist or search results. The
+the current playlist or search results. The web app's **Sync ratings** button
+also updates the cached playlist order after a successful rewrite. The
 shared rate-limit guard also fails fast with `RateLimitCooldownError` when the
 wait exceeds 5 seconds (for example Spotify's multi-hour `QUOTA_EXCEEDED`
 window), so the UI shows the retry delay instead of hanging on “Loading
