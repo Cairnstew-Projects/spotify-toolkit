@@ -219,7 +219,15 @@ class ArtworkCache:
             try:
                 if candidate.is_file() and candidate.stat().st_size > 0:
                     return candidate
-            except OSError:
+            except OSError as exc:
+                log_event(
+                    _ART_LOG,
+                    "artwork.cache_probe_failed",
+                    level="WARNING",
+                    path=str(candidate),
+                    error_type=type(exc).__name__,
+                    error=str(exc)[:300],
+                )
                 continue
         return None
 
@@ -234,8 +242,14 @@ class ArtworkCache:
         except BaseException:
             try:
                 os.unlink(tmp_name)
-            except OSError:
-                pass
+            except OSError as cleanup_exc:
+                log_event(
+                    _ART_LOG,
+                    "artwork.cache_cleanup_failed",
+                    level="WARNING",
+                    path=tmp_name,
+                    error=str(cleanup_exc),
+                )
             raise
         return target
 

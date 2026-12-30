@@ -208,7 +208,7 @@ class TestProxyIntegration:
     def test_public_method_calls_are_routed_through_guard(self) -> None:
         guard = RateLimitGuard(requests_per_window=1, window_seconds=0.4)
         raw = _PublicCallClient()
-        proxy = _ApiProxy(raw, rate_limit=guard)  # type: ignore[arg-type]
+        proxy = _ApiProxy(raw, rate_limit=guard)
 
         proxy.current_playback()
         start = time.monotonic()
@@ -237,7 +237,7 @@ class TestProxyIntegration:
 
     def test_proxy_passes_arguments_through_and_returns_result(self) -> None:
         fake = _FakeUnderlyingClient()
-        proxy = _ApiProxy(fake)  # type: ignore[arg-type]
+        proxy = _ApiProxy(fake)
         result = proxy._internal_call("GET", "https://api.spotify.com/v1/me", None, {})
         assert result == {"ok": True, "method": "GET", "url": "https://api.spotify.com/v1/me"}
         assert fake.calls == 1
@@ -245,14 +245,14 @@ class TestProxyIntegration:
     def test_proxy_accepts_custom_guard(self) -> None:
         guard = RateLimitGuard(enabled=False)
         fake = _FakeUnderlyingClient([{"ok": True}])
-        proxy = _ApiProxy(fake, rate_limit=guard)  # type: ignore[arg-type]
+        proxy = _ApiProxy(fake, rate_limit=guard)
         proxy._internal_call("GET", "https://api.spotify.com/v1/me", None, {})
         assert guard.enabled is False
 
     def test_429_records_retry_after_on_guard(self) -> None:
         guard = RateLimitGuard(base_backoff=0.1, max_backoff=10)
         fake = _FakeUnderlyingClient([_429(headers={"Retry-After": "0.4"})])
-        proxy = _ApiProxy(fake, rate_limit=guard)  # type: ignore[arg-type]
+        proxy = _ApiProxy(fake, rate_limit=guard)
 
         with pytest.raises(spotipy.SpotifyException) as exc_info:
             proxy._internal_call("GET", "https://api.spotify.com/v1/me/player", None, {})
@@ -272,7 +272,7 @@ class TestProxyIntegration:
         fake = _FakeUnderlyingClient(
             [_429(headers={"Retry-After": "0.3"}, reason="QUOTA_EXCEEDED")]
         )
-        proxy = _ApiProxy(fake, rate_limit=guard)  # type: ignore[arg-type]
+        proxy = _ApiProxy(fake, rate_limit=guard)
 
         with pytest.raises(spotipy.SpotifyException):
             proxy._internal_call("GET", "https://api.spotify.com/v1/me", None, {})
@@ -284,7 +284,7 @@ class TestProxyIntegration:
     def test_429_without_header_falls_back_to_exponential(self) -> None:
         guard = RateLimitGuard(base_backoff=0.1, max_backoff=10)
         fake = _FakeUnderlyingClient([_429(headers={})])
-        proxy = _ApiProxy(fake, rate_limit=guard)  # type: ignore[arg-type]
+        proxy = _ApiProxy(fake, rate_limit=guard)
 
         with pytest.raises(spotipy.SpotifyException):
             proxy._internal_call("GET", "https://api.spotify.com/v1/me/player", None, {})
@@ -293,7 +293,7 @@ class TestProxyIntegration:
     def test_success_resets_backoff_state(self) -> None:
         guard = RateLimitGuard(base_backoff=0.1, max_backoff=10)
         fake = _FakeUnderlyingClient([_429(headers={}), {"ok": True}])
-        proxy = _ApiProxy(fake, rate_limit=guard)  # type: ignore[arg-type]
+        proxy = _ApiProxy(fake, rate_limit=guard)
 
         with pytest.raises(spotipy.SpotifyException):
             proxy._internal_call("GET", "https://api.spotify.com/v1/me", None, {})
@@ -305,12 +305,12 @@ class TestProxyIntegration:
     def test_playlist_manager_threads_guard_through(self) -> None:
         guard = RateLimitGuard(enabled=False)
         fake = _FakeUnderlyingClient([{"ok": True}])
-        mgr = PlaylistManager(fake, rate_limit=guard)  # type: ignore[arg-type]
+        mgr = PlaylistManager(fake, rate_limit=guard)
         assert mgr.client._guard is guard  # noqa: SLF001 (test-internal)
 
     def test_default_guard_is_enabled(self) -> None:
         fake = _FakeUnderlyingClient([{"ok": True}])
-        mgr = PlaylistManager(fake)  # type: ignore[arg-type]
+        mgr = PlaylistManager(fake)
         assert mgr.client._guard.enabled is True  # noqa: SLF001 (test-internal)
 
 
@@ -326,7 +326,7 @@ def test_rate_limit_cooldown_is_treated_as_rate_limited_not_stopped() -> None:
         def now_playing(self):
             raise RateLimitCooldownError(3600, "QUOTA_EXCEEDED")
 
-    now, rate_limited = _poll_now_playing(CooldownManager())  # type: ignore[arg-type]
+    now, rate_limited = _poll_now_playing(CooldownManager())
     assert now is None
     assert rate_limited is True
 
@@ -380,7 +380,7 @@ class TestWatchRateLimit:
         )
         seen = [
             snap if snap is None else snap.track.name
-            for snap in islice(watch_now_playing(mgr, interval=0.01), 2)  # type: ignore[arg-type]
+            for snap in islice(watch_now_playing(mgr, interval=0.01), 2)
         ]
         # The 429 must NOT surface as "nothing playing": only real snapshots.
         assert seen == ["First", "Second"]
@@ -389,7 +389,7 @@ class TestWatchRateLimit:
     def test_watch_propagates_non_429_errors(self) -> None:
         mgr = _FlakyManager([spotipy.SpotifyException(401, -1, "unauthorized")])
         with pytest.raises(spotipy.SpotifyException):
-            next(islice(watch_now_playing(mgr, interval=0.01), 1))  # type: ignore[arg-type]
+            next(islice(watch_now_playing(mgr, interval=0.01), 1))
 
     def test_blocks_until_change_survives_rate_limit(self) -> None:
         mgr = _FlakyManager(
@@ -399,7 +399,7 @@ class TestWatchRateLimit:
                 _playback(track_id="t2", name="Second"),
             ]
         )
-        snapshot = blocks_until_change(mgr, interval=0.01, timeout=5)  # type: ignore[arg-type]
+        snapshot = blocks_until_change(mgr, interval=0.01, timeout=5)
         assert snapshot is not None
         assert snapshot.track.name == "Second"
 
@@ -411,6 +411,6 @@ class TestWatchRateLimit:
                 _playback(name="First"),
             ]
         )
-        snapshot = blocks_until_change(mgr, interval=0.01, timeout=5)  # type: ignore[arg-type]
+        snapshot = blocks_until_change(mgr, interval=0.01, timeout=5)
         assert snapshot is not None
         assert snapshot.track.name == "First"

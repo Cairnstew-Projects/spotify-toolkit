@@ -76,21 +76,21 @@ class TestNowPlayingModel:
 
 class TestPlaybackClient:
     def test_now_playing_returns_model(self) -> None:
-        mgr = PlaylistManager(_FakeClient([_playback()]))  # type: ignore[arg-type]
+        mgr = PlaylistManager(_FakeClient([_playback()]))
         snapshot = mgr.now_playing()
         assert isinstance(snapshot, NowPlaying)
         assert snapshot.track.uri == "spotify:track:t1"
 
     def test_now_playing_none_when_no_playback(self) -> None:
         # The real API answers 204 here; spotipy yields None.
-        mgr = PlaylistManager(_FakeClient([None]))  # type: ignore[arg-type]
+        mgr = PlaylistManager(_FakeClient([None]))
         assert mgr.now_playing() is None
 
     def test_devices(self) -> None:
-        fake = _FakeClient([])  # type: ignore[var-annotated]
+        fake = _FakeClient([])
         # devices() is a different endpoint; provide it directly.
         fake.devices = lambda: {"devices": [{"id": "d1", "name": "Kitchen"}]}
-        mgr = PlaylistManager(fake)  # type: ignore[arg-type]
+        mgr = PlaylistManager(fake)
         assert mgr.devices() == [{"id": "d1", "name": "Kitchen"}]
 
 
@@ -101,7 +101,7 @@ class TestWatch:
             _playback(name="First"),
             _playback(track_id="t2", name="Second"),
         ]
-        mgr = PlaylistManager(_FakeClient(responses))  # type: ignore[arg-type]
+        mgr = PlaylistManager(_FakeClient(responses))
 
         # The watcher polls forever; take only the first two yielded changes.
         seen = [snap.track.name for snap in islice(watch_now_playing(mgr, interval=0.01), 2)]
@@ -112,7 +112,7 @@ class TestWatch:
             _playback(name="First"),
             None,
         ]
-        mgr = PlaylistManager(_FakeClient(responses))  # type: ignore[arg-type]
+        mgr = PlaylistManager(_FakeClient(responses))
 
         seen = [snap if snap is None else snap.track.name for snap in islice(watch_now_playing(mgr, interval=0.01), 2)]
         assert seen == ["First", None]
@@ -124,7 +124,7 @@ class TestBlocksUntilChange:
             _playback(name="First"),
             _playback(track_id="t2", name="Second"),
         ]
-        mgr = PlaylistManager(_FakeClient(responses))  # type: ignore[arg-type]
+        mgr = PlaylistManager(_FakeClient(responses))
         snapshot = blocks_until_change(mgr, interval=0.01, timeout=5)
         assert snapshot is not None
         assert snapshot.track.name == "Second"

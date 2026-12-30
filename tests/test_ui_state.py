@@ -31,7 +31,7 @@ def test_ui_state_logs_changes_and_failures(tmp_path):
     logger = logging.getLogger("spotify_playlist_manager.ui_state")
     records: list[logging.LogRecord] = []
     handler = logging.Handler()
-    handler.emit = records.append  # type: ignore[method-assign]
+    handler.emit = records.append
     old_level = logger.level
     logger.addHandler(handler)
     logger.setLevel(logging.DEBUG)

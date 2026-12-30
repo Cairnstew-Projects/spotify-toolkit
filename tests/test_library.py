@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from spotify_playlist_manager.library import LibraryService
 from spotify_playlist_manager.models import Playlist, Track
 
@@ -204,12 +206,8 @@ def test_top_tracks_falls_back_to_stale_and_raises_without_cache(tmp_path):
         cache_path=tmp_path / "empty-cache.json",
         top_tracks_ttl=60,
     )
-    try:
+    with pytest.raises(RuntimeError):
         empty.top_tracks(limit=5)
-    except RuntimeError:
-        pass
-    else:  # pragma: no cover
-        raise AssertionError("expected top_tracks failure without cache")
 
 
 def test_search_cache_is_optional_and_blank_queries_do_not_hit_api(tmp_path):

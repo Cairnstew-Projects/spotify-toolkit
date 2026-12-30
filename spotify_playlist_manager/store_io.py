@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Iterator
 
 try:  # POSIX advisory locking (Linux/macOS); no-op fallback elsewhere.
-    import fcntl
+    import fcntl as _fcntl
 except ImportError:  # pragma: no cover - non-POSIX platforms only
-    fcntl = None  # type: ignore[assignment]
+    _fcntl = None
+fcntl = _fcntl
 
 
 @contextmanager

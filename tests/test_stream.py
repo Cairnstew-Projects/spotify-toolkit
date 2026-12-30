@@ -48,7 +48,7 @@ class _FakeClient:
 
 @pytest.fixture
 def mgr() -> PlaylistManager:
-    return PlaylistManager(_FakeClient())  # type: ignore[arg-type]
+    return PlaylistManager(_FakeClient())
 
 
 class TestFindDevice:
@@ -64,23 +64,23 @@ class TestFindDevice:
 class TestPlaybackControl:
     def test_play_uris(self, mgr: PlaylistManager) -> None:
         mgr.play_uris("dev1", ["spotify:track:a", "spotify:track:b"])
-        assert mgr.client.calls == [("start_playback", "dev1", None, ["spotify:track:a", "spotify:track:b"], None)]  # type: ignore[attr-defined]
+        assert mgr.client.calls == [("start_playback", "dev1", None, ["spotify:track:a", "spotify:track:b"], None)]
 
     def test_play_context(self, mgr: PlaylistManager) -> None:
         mgr.play_context("dev1", "spotify:playlist:p1", offset="spotify:track:x")
-        assert mgr.client.calls == [("start_playback", "dev1", "spotify:playlist:p1", None, "spotify:track:x")]  # type: ignore[attr-defined]
+        assert mgr.client.calls == [("start_playback", "dev1", "spotify:playlist:p1", None, "spotify:track:x")]
 
     def test_play_track_uses_active_device_when_none(self, mgr: PlaylistManager) -> None:
         mgr.play_track("spotify:track:t000000000000000000001")
         assert mgr.client.calls == [
             ("start_playback", None, None, ["spotify:track:t000000000000000000001"], None)
-        ]  # type: ignore[attr-defined]
+        ]
 
     def test_play_track_targets_explicit_device(self, mgr: PlaylistManager) -> None:
         mgr.play_track("t000000000000000000001", device_id="dev1")
         assert mgr.client.calls == [
             ("start_playback", "dev1", None, ["spotify:track:t000000000000000000001"], None)
-        ]  # type: ignore[attr-defined]
+        ]
 
     def test_play_playlist_track_preserves_playlist_context(self, mgr: PlaylistManager) -> None:
         playlist_id = "p000000000000000000000"
@@ -98,7 +98,7 @@ class TestPlaybackControl:
                 None,
                 {"position": 3},
             )
-        ]  # type: ignore[attr-defined]
+        ]
 
     def test_play_playlist_track_offsets_by_uri_without_position(self, mgr: PlaylistManager) -> None:
         playlist_id = "p000000000000000000000"
@@ -111,30 +111,30 @@ class TestPlaybackControl:
                 None,
                 {"uri": "spotify:track:t000000000000000000001"},
             )
-        ]  # type: ignore[attr-defined]
+        ]
 
     def test_pause(self, mgr: PlaylistManager) -> None:
         mgr.pause("dev1")
-        assert mgr.client.calls == [("pause_playback", "dev1")]  # type: ignore[attr-defined]
+        assert mgr.client.calls == [("pause_playback", "dev1")]
 
     def test_resume(self, mgr: PlaylistManager) -> None:
         mgr.resume("dev1")
-        assert mgr.client.calls == [("start_playback", "dev1", None, None, None)]  # type: ignore[attr-defined]
+        assert mgr.client.calls == [("start_playback", "dev1", None, None, None)]
 
     def test_next_previous(self, mgr: PlaylistManager) -> None:
         mgr.next_track("dev1")
         mgr.previous_track("dev1")
-        assert mgr.client.calls == [("next_track", "dev1"), ("previous_track", "dev1")]  # type: ignore[attr-defined]
+        assert mgr.client.calls == [("next_track", "dev1"), ("previous_track", "dev1")]
 
     def test_volume_clamps(self, mgr: PlaylistManager) -> None:
         mgr.set_volume("dev1", 120)
-        assert mgr.client.calls == [("volume", "dev1", 100)]  # type: ignore[attr-defined]
+        assert mgr.client.calls == [("volume", "dev1", 100)]
         mgr.set_volume("dev1", -5)
-        assert mgr.client.calls[-1] == ("volume", "dev1", 0)  # type: ignore[attr-defined]
+        assert mgr.client.calls[-1] == ("volume", "dev1", 0)
 
     def test_transfer(self, mgr: PlaylistManager) -> None:
         mgr.transfer("dev1")
-        assert mgr.client.calls == [("transfer_playback", "dev1", True)]  # type: ignore[attr-defined]
+        assert mgr.client.calls == [("transfer_playback", "dev1", True)]
 
 
 class TestFindLibrespot:

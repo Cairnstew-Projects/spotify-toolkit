@@ -198,7 +198,7 @@ class TestCurrentPlaylist:
         pl_id = "pl" + "0" * 20  # bare Spotify ids are 22 base62 chars
         response = _playback(context={"type": "playlist", "uri": f"spotify:playlist:{pl_id}"})
         client = _FakeClient([response, response])
-        mgr = PlaylistManager(client)  # type: ignore[arg-type]
+        mgr = PlaylistManager(client)
 
         assert mgr.current_playlist_id() == pl_id
         playlist = mgr.current_playlist()
@@ -214,7 +214,7 @@ class TestWatchContext:
             _playback(context={"type": "playlist", "uri": "spotify:playlist:pl_a"}),
             _playback(context={"type": "playlist", "uri": "spotify:playlist:pl_b"}),
         ]
-        mgr = PlaylistManager(_FakeClient(responses))  # type: ignore[arg-type]
+        mgr = PlaylistManager(_FakeClient(responses))
 
         seen = [
             snap.context_playlist_id

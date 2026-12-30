@@ -64,9 +64,10 @@ from .paths import configured_path
 from .store_io import atomic_write_text, file_lock
 
 try:  # POSIX advisory locking (Linux/macOS); no-op fallback elsewhere.
-    import fcntl
+    import fcntl as _fcntl
 except ImportError:  # pragma: no cover - non-POSIX platforms only
-    fcntl = None  # type: ignore[assignment]
+    _fcntl = None
+fcntl = _fcntl
 
 _RATE_LIMIT_LOG = logging.getLogger("spotify_playlist_manager.rate_limit")
 
@@ -158,16 +159,28 @@ def disable_429_retries(client: Any) -> None:
         if hasattr(retry, "respect_retry_after_header"):
             try:
                 retry.respect_retry_after_header = False
-            except (AttributeError, TypeError):
-                pass
+            except (AttributeError, TypeError) as exc:
+                log_event(
+                    _RATE_LIMIT_LOG,
+                    "rate_limit.disable_retry_after_failed",
+                    level="WARNING",
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
         if hasattr(retry, "status_forcelist"):
             try:
                 retry.status_forcelist = tuple(
                     status for status in (retry.status_forcelist or ())
                     if status != 429
                 )
-            except (AttributeError, TypeError):
-                pass
+            except (AttributeError, TypeError) as exc:
+                log_event(
+                    _RATE_LIMIT_LOG,
+                    "rate_limit.disable_status_retries_failed",
+                    level="WARNING",
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
 
 
 def default_state_path() -> Path:
@@ -300,8 +313,14 @@ class _FileStore:
             parent.mkdir(parents=True, exist_ok=True)
             try:
                 os.chmod(parent, 0o700)
-            except OSError:
-                pass
+            except OSError as exc:
+                log_event(
+                    _RATE_LIMIT_LOG,
+                    "rate_limit.state_chmod_failed",
+                    level="DEBUG",
+                    path=str(parent),
+                    error=str(exc),
+                )
         with file_lock(self.lock_path):
             state = self._load()
             result = fn(state)
