@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from spotify_playlist_manager.models import Playlist, Track
+from spotify_playlist_manager.models import NowPlaying, Playlist, Track
 
 
 def test_track_from_flat_item() -> None:
@@ -141,3 +141,70 @@ def test_playlist_track_count_from_tracks_total() -> None:
         {"id": "p-2", "name": "Old shape", "tracks": {"total": 12}}
     )
     assert playlist.track_count == 12
+
+
+def test_malformed_track_payload_is_tolerated() -> None:
+    track = Track.from_spotify(
+        {
+            "type": "track",
+            "id": 123,
+            "name": None,
+            "artists": [None, "bad", {"name": None}, {"name": "Daft Punk"}],
+            "album": "not-a-dict",
+            "uri": None,
+            "duration_ms": "not-a-number",
+        }
+    )
+    assert track.id == "123"
+    assert track.name == ""
+    assert track.artists == ["Daft Punk"]
+    assert track.album == ""
+    assert track.uri == ""
+    assert track.duration_ms == 0
+
+    infinite = Track.from_spotify({"type": "track", "duration_ms": float("inf")})
+    assert infinite.duration_ms == 0
+
+    infinite_width = Track.from_spotify(
+        {
+            "type": "track",
+            "album": {
+                "images": [{"url": "https://img", "width": float("inf")}]
+            },
+        }
+    )
+    assert infinite_width.image_url == "https://img"
+
+    assert Track.from_dict({"duration_ms": float("inf")}).duration_ms == 0
+
+
+def test_malformed_playlist_payload_is_tolerated() -> None:
+    playlist = Playlist.from_spotify({"id": 7, "tracks": {"total": "bad"}})
+    assert playlist.id == "7"
+    assert playlist.name == ""
+    assert playlist.track_count == 0
+
+    assert Playlist.from_spotify(
+        {"tracks": {"total": float("inf")}}
+    ).track_count == 0
+    assert Playlist.from_dict({"track_count": float("inf")}).track_count == 0
+
+    assert Playlist.from_spotify(None).id == ""  # type: ignore[arg-type]
+
+
+def test_malformed_now_playing_payload_is_tolerated() -> None:
+    now = NowPlaying.from_spotify(
+        {
+            "device": "not-a-dict",
+            "progress_ms": "bad",
+            "repeat_state": None,
+            "item": "not-a-dict",
+        }
+    )
+    assert now.track.id == ""
+    assert now.progress_ms == 0
+    assert now.device_name == ""
+    assert now.volume_percent == 0
+    assert now.repeat == "off"
+
+    assert NowPlaying.from_spotify(None).track.id == ""  # type: ignore[arg-type]

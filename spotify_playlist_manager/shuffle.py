@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .logging_config import log_event
 from .models import NowPlaying, Track
+from .paths import configured_path
 from .store_io import atomic_write_text, file_lock
 
 _SHUFFLE_LOG = logging.getLogger("spotify_playlist_manager.shuffle")
@@ -348,12 +349,12 @@ class ShufflePlan:
 
 def default_shuffle_plan_path() -> Path:
     """Return the shuffle-plan path, honoring env overrides and XDG_STATE_HOME."""
-    override = os.environ.get(ENV_SHUFFLE_STATE_PATH)
-    if override:
-        return Path(override).expanduser()
-    base = os.environ.get("XDG_STATE_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".local" / "state"
-    return root / DEFAULT_STATE_RELATIVE
+    return configured_path(
+        ENV_SHUFFLE_STATE_PATH,
+        "XDG_STATE_HOME",
+        DEFAULT_STATE_RELATIVE,
+        (".local", "state"),
+    )
 
 
 class ShufflePlanStore:

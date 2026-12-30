@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .logging_config import log_event
+from .paths import configured_path
 from .store_io import atomic_write_text, file_lock
 
 _LOG = logging.getLogger("spotify_playlist_manager.ui_cache")
@@ -38,12 +39,9 @@ DEFAULT_MAX_ENTRIES = 64
 
 def default_ui_cache_path() -> Path:
     """Return the UI cache path, honoring env overrides and XDG_CACHE_HOME."""
-    override = os.environ.get(ENV_UI_CACHE_PATH, "").strip()
-    if override:
-        return Path(override).expanduser()
-    base = os.environ.get("XDG_CACHE_HOME", "").strip()
-    root = Path(base).expanduser() if base else Path.home() / ".cache"
-    return root / DEFAULT_CACHE_RELATIVE
+    return configured_path(
+        ENV_UI_CACHE_PATH, "XDG_CACHE_HOME", DEFAULT_CACHE_RELATIVE, (".cache",)
+    )
 
 
 class UICache:

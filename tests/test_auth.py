@@ -68,6 +68,36 @@ def test_user_auth_passes_resolved_cache_path_to_cache_handler(
     token_dir = cache_dir / "spotify-playlist-manager"
     assert token_dir.is_dir()
     assert token_dir.stat().st_mode & 0o777 == 0o700
+    token_file = token_dir / "token"
+    assert token_file.is_file()
+    assert token_file.stat().st_mode & 0o777 == 0o600
+    assert token_file.read_text(encoding="utf-8") == "null"
+
+
+def test_cache_handler_tightens_existing_token_permissions(tmp_path: Path) -> None:
+    token = tmp_path / "token"
+    token.write_text("{}", encoding="utf-8")
+    token.chmod(0o644)
+
+    auth._cache_handler(token)
+
+    assert token.stat().st_mode & 0o777 == 0o600
+
+
+def test_cache_handler_does_not_follow_symlinked_token(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.write_text("keep", encoding="utf-8")
+    target.chmod(0o644)
+    token = tmp_path / "token"
+    token.symlink_to(target)
+
+    handler = auth._cache_handler(token)
+
+    assert target.stat().st_mode & 0o777 == 0o644
+    assert target.read_text(encoding="utf-8") == "keep"
+    assert not token.is_symlink()
+    assert token.stat().st_mode & 0o777 == 0o600
+    assert handler.get_cached_token() is None
 
 
 def test_cache_handler_leaves_existing_parent_mode_unchanged(tmp_path: Path) -> None:

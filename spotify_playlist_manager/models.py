@@ -15,11 +15,27 @@ from typing import Any
 def _artist_names(artists: Any) -> list[str]:
     if not isinstance(artists, list):
         return []
-    return [
-        str(artist.get("name") or "")
-        for artist in artists
-        if isinstance(artist, dict)
-    ]
+    names: list[str] = []
+    for artist in artists:
+        if not isinstance(artist, dict):
+            continue
+        name = artist.get("name")
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _as_str(value: Any, default: str = "") -> str:
+    if value is None:
+        return default
+    return value if isinstance(value, str) else str(value)
 
 
 def _image_url(images: Any, *, target_width: int = 320) -> str:
@@ -41,7 +57,7 @@ def _image_url(images: Any, *, target_width: int = 320) -> str:
             continue
         try:
             width = int(image.get("width")) if image.get("width") is not None else None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             width = None
         candidates.append((url, width))
     if not candidates:
@@ -119,15 +135,15 @@ class Track:
     def from_spotify(cls, item: dict[str, Any]) -> "Track":
         payload = cls._unwrap(item)
         if not isinstance(payload, dict) or payload.get("type") != "track":
-            return cls(id="", name="(unknown)", artists=[]) 
+            return cls(id="", name="(unknown)", artists=[])
         album_data = payload.get("album") or {}
         return cls(
-            id=payload.get("id") or "",
-            name=payload.get("name") or "",
+            id=_as_str(payload.get("id")),
+            name=_as_str(payload.get("name")),
             artists=_artist_names(payload.get("artists")),
-            album=album_data.get("name", "") if isinstance(album_data, dict) else "",
-            uri=payload.get("uri") or "",
-            duration_ms=int(payload.get("duration_ms") or 0),
+            album=_as_str(album_data.get("name")) if isinstance(album_data, dict) else "",
+            uri=_as_str(payload.get("uri")),
+            duration_ms=max(0, _safe_int(payload.get("duration_ms"))),
             image_url=_image_url(
                 album_data.get("images") if isinstance(album_data, dict) else None
             ),
@@ -157,10 +173,7 @@ class Track:
             artists = [str(artist) for artist in raw_artists if artist]
         else:
             artists = []
-        try:
-            duration_ms = max(0, int(data.get("duration_ms") or 0))
-        except (TypeError, ValueError):
-            duration_ms = 0
+        duration_ms = max(0, _safe_int(data.get("duration_ms")))
         raw_image = data.get("image_url")
         return cls(
             id=str(data.get("id") or data.get("track_id") or ""),
@@ -194,6 +207,8 @@ class Playlist:
 
     @classmethod
     def from_spotify(cls, data: dict[str, Any], tracks: list[Track] | None = None) -> "Playlist":
+        if not isinstance(data, dict):
+            data = {}
         owner = ""
         owner_data = data.get("owner")
         if isinstance(owner_data, dict):
@@ -206,21 +221,18 @@ class Playlist:
             raw = data.get(count_key)
             if not isinstance(raw, dict) or "total" not in raw:
                 continue
-            try:
-                track_count = max(0, int(raw.get("total") or 0))
-            except (TypeError, ValueError):
-                track_count = 0
+            track_count = max(0, _safe_int(raw.get("total")))
             break
         loaded_tracks = tracks if tracks is not None else []
         return cls(
-            id=data.get("id") or "",
-            name=data.get("name") or "",
-            uri=data.get("uri") or "",
-            description=data.get("description") or "",
-            owner=owner,
+            id=_as_str(data.get("id")),
+            name=_as_str(data.get("name")),
+            uri=_as_str(data.get("uri")),
+            description=_as_str(data.get("description")),
+            owner=_as_str(owner),
             public=bool(data.get("public", True)),
             tracks=loaded_tracks,
-            snapshot_id=data.get("snapshot_id") or "",
+            snapshot_id=_as_str(data.get("snapshot_id")),
             image_url=_image_url(data.get("images")),
             track_count=track_count or len(loaded_tracks),
         )
@@ -253,10 +265,7 @@ class Playlist:
             loaded_tracks = [
                 Track.from_dict(item) for item in raw_tracks if isinstance(item, dict)
             ]
-        try:
-            track_count = max(0, int(data.get("track_count") or 0))
-        except (TypeError, ValueError):
-            track_count = 0
+        track_count = max(0, _safe_int(data.get("track_count")))
         playlist = cls(
             id=str(data.get("id") or ""),
             name=str(data.get("name") or ""),
@@ -346,17 +355,23 @@ class NowPlaying:
 
     @classmethod
     def from_spotify(cls, data: dict[str, Any]) -> "NowPlaying":
-        device = data.get("device") or {}
+        if not isinstance(data, dict):
+            data = {}
+        device = data.get("device")
+        if not isinstance(device, dict):
+            device = {}
         return cls(
             track=Track.from_spotify(data.get("item") or {}),
             is_playing=bool(data.get("is_playing")),
-            progress_ms=int(data.get("progress_ms") or 0),
-            device_id=str(device.get("id") or ""),
-            device_name=device.get("name", ""),
-            device_type=device.get("type", ""),
-            volume_percent=int(device.get("volume_percent") or 0),
+            progress_ms=max(0, _safe_int(data.get("progress_ms"))),
+            device_id=_as_str(device.get("id")),
+            device_name=_as_str(device.get("name")),
+            device_type=_as_str(device.get("type")),
+            volume_percent=max(
+                0, min(100, _safe_int(device.get("volume_percent")))
+            ),
             shuffle=bool(data.get("shuffle_state")),
-            repeat=str(data.get("repeat_state") or "off"),
+            repeat=_as_str(data.get("repeat_state"), "off") or "off",
             context=PlaybackContext.from_spotify(data.get("context")),
         )
 

@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 
 from .logging_config import log_event
+from .paths import configured_path
 from .store_io import atomic_write_text
 
 _LOG = logging.getLogger("spotify_playlist_manager.ui_state")
@@ -24,12 +25,12 @@ DEFAULT_STATE_RELATIVE = Path("spotify-playlist-manager") / "ui-state.json"
 
 def default_ui_state_path() -> Path:
     """Return the UI state path, honoring env overrides and XDG_STATE_HOME."""
-    override = os.environ.get(ENV_UI_STATE_PATH)
-    if override:
-        return Path(override).expanduser()
-    base = os.environ.get("XDG_STATE_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".local" / "state"
-    return root / DEFAULT_STATE_RELATIVE
+    return configured_path(
+        ENV_UI_STATE_PATH,
+        "XDG_STATE_HOME",
+        DEFAULT_STATE_RELATIVE,
+        (".local", "state"),
+    )
 
 
 class UIStateStore:
