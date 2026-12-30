@@ -71,6 +71,7 @@ def test_user_auth_passes_resolved_cache_path_to_cache_handler(
     token_file = token_dir / "token"
     assert token_file.is_file()
     assert token_file.stat().st_mode & 0o777 == 0o600
+    assert token_file.read_text(encoding="utf-8") == "{}"
 
 
 def test_cache_handler_tightens_existing_token_permissions(tmp_path: Path) -> None:

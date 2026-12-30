@@ -102,10 +102,17 @@ def _env_or_raise(name: str) -> str:
 def _ensure_private_cache_file(path: Path) -> None:
     """Create or tighten the token cache file to owner-only permissions."""
     try:
-        flags = os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
         fd = os.open(path, flags, 0o600)
         try:
             os.fchmod(fd, 0o600)
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"{}")
         finally:
             os.close(fd)
     except OSError as exc:
