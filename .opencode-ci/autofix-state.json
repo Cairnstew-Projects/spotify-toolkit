@@ -53,6 +53,15 @@
         }
       ]
     },
+    "pr-10": {
+      "attempts": [
+        {
+          "issue": 10,
+          "at": "2026-12-30T08:01:50.516640383Z",
+          "outcome": "pending"
+        }
+      ]
+    },
     "pr-4": {
       "attempts": [
         {
@@ -265,6 +274,12 @@
       "type": "attempt",
       "fingerprint": "flow-harden",
       "at": "2026-12-30T07:55:24.242530747Z"
+    },
+    {
+      "type": "attempt",
+      "fingerprint": "pr-10",
+      "issue": 10,
+      "at": "2026-12-30T08:01:50.516640383Z"
     }
   ]
 }
