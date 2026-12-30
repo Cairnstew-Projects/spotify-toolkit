@@ -57,7 +57,7 @@ def _image_url(images: Any, *, target_width: int = 320) -> str:
             continue
         try:
             width = int(image.get("width")) if image.get("width") is not None else None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             width = None
         candidates.append((url, width))
     if not candidates:
@@ -173,10 +173,7 @@ class Track:
             artists = [str(artist) for artist in raw_artists if artist]
         else:
             artists = []
-        try:
-            duration_ms = max(0, int(data.get("duration_ms") or 0))
-        except (TypeError, ValueError):
-            duration_ms = 0
+        duration_ms = max(0, _safe_int(data.get("duration_ms")))
         raw_image = data.get("image_url")
         return cls(
             id=str(data.get("id") or data.get("track_id") or ""),
@@ -224,10 +221,7 @@ class Playlist:
             raw = data.get(count_key)
             if not isinstance(raw, dict) or "total" not in raw:
                 continue
-            try:
-                track_count = max(0, int(raw.get("total") or 0))
-            except (TypeError, ValueError):
-                track_count = 0
+            track_count = max(0, _safe_int(raw.get("total")))
             break
         loaded_tracks = tracks if tracks is not None else []
         return cls(
@@ -271,10 +265,7 @@ class Playlist:
             loaded_tracks = [
                 Track.from_dict(item) for item in raw_tracks if isinstance(item, dict)
             ]
-        try:
-            track_count = max(0, int(data.get("track_count") or 0))
-        except (TypeError, ValueError):
-            track_count = 0
+        track_count = max(0, _safe_int(data.get("track_count")))
         playlist = cls(
             id=str(data.get("id") or ""),
             name=str(data.get("name") or ""),

@@ -165,12 +165,29 @@ def test_malformed_track_payload_is_tolerated() -> None:
     infinite = Track.from_spotify({"type": "track", "duration_ms": float("inf")})
     assert infinite.duration_ms == 0
 
+    infinite_width = Track.from_spotify(
+        {
+            "type": "track",
+            "album": {
+                "images": [{"url": "https://img", "width": float("inf")}]
+            },
+        }
+    )
+    assert infinite_width.image_url == "https://img"
+
+    assert Track.from_dict({"duration_ms": float("inf")}).duration_ms == 0
+
 
 def test_malformed_playlist_payload_is_tolerated() -> None:
     playlist = Playlist.from_spotify({"id": 7, "tracks": {"total": "bad"}})
     assert playlist.id == "7"
     assert playlist.name == ""
     assert playlist.track_count == 0
+
+    assert Playlist.from_spotify(
+        {"tracks": {"total": float("inf")}}
+    ).track_count == 0
+    assert Playlist.from_dict({"track_count": float("inf")}).track_count == 0
 
     assert Playlist.from_spotify(None).id == ""  # type: ignore[arg-type]
 
