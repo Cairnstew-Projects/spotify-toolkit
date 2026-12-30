@@ -215,8 +215,19 @@ class ArtworkCache:
     def _cached_path(self, digest: str) -> Path | None:
         for extension in _IMAGE_EXTENSIONS:
             candidate = self._dir / f"{digest}{extension}"
-            if candidate.is_file() and candidate.stat().st_size > 0:
-                return candidate
+            try:
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    return candidate
+            except OSError as exc:
+                log_event(
+                    _ART_LOG,
+                    "artwork.cache_probe_failed",
+                    level="WARNING",
+                    path=str(candidate),
+                    error_type=type(exc).__name__,
+                    error=str(exc)[:300],
+                )
+                continue
         return None
 
     def _store(self, digest: str, data: bytes, extension: str) -> Path:
