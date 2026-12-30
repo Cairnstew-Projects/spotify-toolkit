@@ -574,7 +574,14 @@ class UIService:
         message = "No active Spotify device found."
         try:
             logged_in = self.soloist_device.is_logged_in()
-        except Exception:  # noqa: BLE001 - optional daemon/binary
+        except Exception as exc:
+            log_event(
+                _UI_LOG,
+                "ui.soloist_login_check_failed",
+                level="DEBUG",
+                error_type=type(exc).__name__,
+                error=str(exc)[:300],
+            )
             logged_in = False
         if not logged_in:
             message += (

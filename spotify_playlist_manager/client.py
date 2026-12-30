@@ -102,13 +102,25 @@ class _ApiProxy:
                 raw_call = candidate
                 try:
                     object.__setattr__(client, "_spm_raw_internal_call", candidate)
-                except (AttributeError, TypeError):
-                    pass
+                except (AttributeError, TypeError) as exc:
+                    log_event(
+                        _API_LOG,
+                        "api.proxy_raw_cache_failed",
+                        level="DEBUG",
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                    )
         if callable(raw_call):
             try:
                 setattr(client, "_internal_call", self._internal_call)
-            except (AttributeError, TypeError):
-                pass
+            except (AttributeError, TypeError) as exc:
+                log_event(
+                    _API_LOG,
+                    "api.proxy_install_failed",
+                    level="WARNING",
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
         object.__setattr__(self, "_raw_call", raw_call)
 
     # -- Proxy magic methods ------------------------------------------------

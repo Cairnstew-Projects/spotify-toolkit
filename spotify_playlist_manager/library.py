@@ -28,6 +28,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable, Generic, Iterable, Literal, TypeVar
 
+from .errors import TrackReferenceError
 from .logging_config import log_event
 from .models import Playlist, Track
 from .ui_cache import UICache
@@ -157,14 +158,21 @@ class LibraryService:
     ) -> T | None:
         try:
             return decode(payload)
-        except Exception:  # noqa: BLE001 - corrupt/stale cache entry is a miss
+        except Exception as exc:
+            log_event(
+                _LIBRARY_LOG,
+                "library.cache_decode_failed",
+                level="WARNING",
+                error_type=type(exc).__name__,
+                error=str(exc)[:300],
+            )
             return None
 
     @staticmethod
     def _playlist_key(ref: str) -> str:
         try:
             cache_id = playlist_id_from_ref(ref)
-        except Exception:
+        except TrackReferenceError:
             cache_id = (ref or "").strip()
         return f"playlist:{cache_id}" if cache_id else ""
 

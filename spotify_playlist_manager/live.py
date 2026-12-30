@@ -42,7 +42,7 @@ from typing import Iterator
 import spotipy
 
 from .client import PlaylistManager
-from .errors import RateLimitCooldownError
+from .errors import RateLimitCooldownError, TrackReferenceError
 from .logging_config import log_event
 from .models import NowPlaying, Playlist
 from .rate_limit import retry_after_seconds
@@ -320,7 +320,7 @@ def _normalize_playlist_ref(ref: str) -> str:
         return ""
     try:
         return playlist_id_from_ref(ref)
-    except Exception:
+    except TrackReferenceError:
         return ref
 
 

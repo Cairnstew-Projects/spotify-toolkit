@@ -22,7 +22,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from .errors import SpotifyPlaylistError
 from .logging_config import RedactionFilter, log_event
@@ -126,7 +126,7 @@ class SoloistDevice:
     log_path: str = DEFAULT_LOG_PATH
 
     _proc: subprocess.Popen | None = field(default=None, repr=False, init=False)
-    _log_fh: object | None = field(default=None, repr=False, init=False)
+    _log_fh: TextIO | None = field(default=None, repr=False, init=False)
 
     @property
     def binary_path(self) -> str:
@@ -342,7 +342,7 @@ class SoloistDevice:
         if self._log_fh is not None:
             handle = self._log_fh
             self._log_fh = None
-            handle.close()  # type: ignore[union-attr]
+            handle.close()
 
     def __enter__(self) -> "SoloistDevice":
         self.start()

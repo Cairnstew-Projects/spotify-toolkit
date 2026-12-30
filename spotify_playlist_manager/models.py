@@ -13,9 +13,13 @@ from typing import Any
 
 
 def _artist_names(artists: Any) -> list[str]:
-    if not artists:
+    if not isinstance(artists, list):
         return []
-    return [a.get("name", "") for a in artists]  # type: ignore[union-attr]
+    return [
+        str(artist.get("name") or "")
+        for artist in artists
+        if isinstance(artist, dict)
+    ]
 
 
 def _image_url(images: Any, *, target_width: int = 320) -> str:

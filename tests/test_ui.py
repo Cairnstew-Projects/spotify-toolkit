@@ -363,7 +363,7 @@ def test_play_track_falls_back_to_web_api(tmp_path):
     service = _service(
         tmp_path,
         manager=manager,
-        soloist_device=UnreachableSoloist(),  # type: ignore[arg-type]
+        soloist_device=UnreachableSoloist(),
     )
     result = service.play_track(
         "spotify:track:t000000000000000000000",
@@ -401,7 +401,7 @@ def test_set_volume_falls_back_to_web_api_device(tmp_path):
     service = _service(
         tmp_path,
         manager=manager,
-        soloist_device=UnreachableSoloist(),  # type: ignore[arg-type]
+        soloist_device=UnreachableSoloist(),
     )
     result = service.set_volume(55)
     assert result == {
@@ -434,7 +434,7 @@ def test_web_play_selects_active_device_before_idle(tmp_path):
     service = _service(
         tmp_path,
         manager=manager,
-        soloist_device=UnreachableSoloist(),  # type: ignore[arg-type]
+        soloist_device=UnreachableSoloist(),
     )
     result = service.play_playlist("p000000000000000000000")
     assert result["device_id"] == "busy"
@@ -447,16 +447,13 @@ def test_web_play_no_device_explains_soloist_login(tmp_path):
     service = _service(
         tmp_path,
         manager=manager,
-        soloist_device=UnreachableSoloist(),  # type: ignore[arg-type]
+        soloist_device=UnreachableSoloist(),
     )
-    try:
+    with pytest.raises(SpotifyPlaylistError) as exc_info:
         service.play_playlist("p000000000000000000000")
-    except Exception as exc:
-        message = str(exc)
-        assert "No active Spotify device found" in message
-        assert "waiting for login" in message
-    else:  # pragma: no cover
-        raise AssertionError("expected no-device error")
+    message = str(exc_info.value)
+    assert "No active Spotify device found" in message
+    assert "waiting for login" in message
 
 
 def test_sync_rewrites_playlist_by_rating(tmp_path):

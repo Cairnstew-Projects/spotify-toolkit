@@ -1059,8 +1059,15 @@ class MprisBridge:
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
                 loop.add_signal_handler(sig, self._on_signal, sig, stop_event)
-            except (NotImplementedError, RuntimeError):
-                pass
+            except (NotImplementedError, RuntimeError) as exc:
+                log_event(
+                    _MPRIS_LOG,
+                    "mpris.signal_handler_unavailable",
+                    level="DEBUG",
+                    signal=sig,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
 
         first_poll = True
 

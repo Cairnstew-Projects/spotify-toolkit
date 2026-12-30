@@ -162,5 +162,5 @@ def test_direct_manager_constructor_stays_in_memory() -> None:
     class _Fake:
         pass
 
-    mgr = PlaylistManager(_Fake())  # type: ignore[arg-type]
+    mgr = PlaylistManager(_Fake())
     assert mgr.client._guard.shared is False  # noqa: SLF001 (test-internal)

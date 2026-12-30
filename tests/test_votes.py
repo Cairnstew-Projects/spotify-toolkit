@@ -131,7 +131,7 @@ class TestApplyVotes:
         tmp_store.upvote("pl1", "track_c", _make_track("track_c", "Song C"))
 
         mgr = _OrderedFakeManager(["track_a", "track_b", "track_c"])
-        results = apply_votes(mgr, tmp_store, "pl1")  # type: ignore[arg-type]
+        results = apply_votes(mgr, tmp_store, "pl1")
 
         assert [name for name, _artist, _votes in results] == [
             "Song C",
@@ -149,7 +149,7 @@ class TestApplyVotes:
         tmp_store.upvote("pl1", "track_b", _make_track("track_b", "Song B"))
 
         mgr = _OrderedFakeManager(["track_a", "track_b", "track_c"])
-        results = apply_votes(mgr, tmp_store, "pl1")  # type: ignore[arg-type]
+        results = apply_votes(mgr, tmp_store, "pl1")
 
         assert [name for name, _artist, _votes in results] == [
             "Song A",
