@@ -83,6 +83,19 @@ def test_cache_handler_tightens_existing_token_permissions(tmp_path: Path) -> No
     assert token.stat().st_mode & 0o777 == 0o600
 
 
+def test_cache_handler_does_not_follow_symlinked_token(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.write_text("keep", encoding="utf-8")
+    target.chmod(0o644)
+    token = tmp_path / "token"
+    token.symlink_to(target)
+
+    auth._cache_handler(token)
+
+    assert target.stat().st_mode & 0o777 == 0o644
+    assert target.read_text(encoding="utf-8") == "keep"
+
+
 def test_cache_handler_leaves_existing_parent_mode_unchanged(tmp_path: Path) -> None:
     shared = tmp_path / "shared"
     shared.mkdir()

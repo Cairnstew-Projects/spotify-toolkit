@@ -102,10 +102,8 @@ def _env_or_raise(name: str) -> str:
 def _ensure_private_cache_file(path: Path) -> None:
     """Create or tighten the token cache file to owner-only permissions."""
     try:
-        if path.exists():
-            os.chmod(path, 0o600)
-            return
-        fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+        flags = os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
         try:
             os.fchmod(fd, 0o600)
         finally:
