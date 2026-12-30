@@ -60,7 +60,7 @@ class _FakeClient:
 
 @pytest.fixture
 def mgr() -> PlaylistManager:
-    return PlaylistManager(_FakeClient(TRACK_IDS))  # type: ignore[arg-type]
+    return PlaylistManager(_FakeClient(TRACK_IDS))
 
 
 class TestMoveTrack:
@@ -69,21 +69,21 @@ class TestMoveTrack:
         mgr.move_track(PLAYLIST, 1, 3)
         # Removing index 1 first, insert-before must target the slot AFTER the
         # destination (new_index + 1 when moving down).
-        assert mgr.client.reorder_calls == [(1, 4, 1)]  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == [(1, 4, 1)]
 
     def test_move_up_uses_new_index(self, mgr: PlaylistManager) -> None:
         # Move index 3 to index 1.
         mgr.move_track(PLAYLIST, 3, 1)
-        assert mgr.client.reorder_calls == [(3, 1, 1)]  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == [(3, 1, 1)]
 
     def test_move_by_track_reference(self, mgr: PlaylistManager) -> None:
         # Find spotify:track:t000000000000000000003 (index 3), move to 1.
         mgr.move_track(PLAYLIST, "spotify:track:t000000000000000000003", 1)
-        assert mgr.client.reorder_calls == [(3, 1, 1)]  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == [(3, 1, 1)]
 
     def test_noop_when_same_index(self, mgr: PlaylistManager) -> None:
         mgr.move_track(PLAYLIST, 2, 2)
-        assert mgr.client.reorder_calls == []  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == []
 
     def test_returns_target_index(self, mgr: PlaylistManager) -> None:
         assert mgr.move_track(PLAYLIST, 0, 4) == 4
@@ -92,34 +92,34 @@ class TestMoveTrack:
 class TestMoveUpDown:
     def test_up(self, mgr: PlaylistManager) -> None:
         assert mgr.move_up(PLAYLIST, 3) == 2
-        assert mgr.client.reorder_calls == [(3, 2, 1)]  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == [(3, 2, 1)]
 
     def test_down(self, mgr: PlaylistManager) -> None:
         assert mgr.move_down(PLAYLIST, 1) == 2
-        assert mgr.client.reorder_calls == [(1, 3, 1)]  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == [(1, 3, 1)]
 
     def test_up_by_amount(self, mgr: PlaylistManager) -> None:
         assert mgr.move_up(PLAYLIST, 4, amount=2) == 2
-        assert mgr.client.reorder_calls == [(4, 2, 1)]  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == [(4, 2, 1)]
 
     def test_down_by_track_uri(self, mgr: PlaylistManager) -> None:
         assert mgr.move_down(PLAYLIST, "spotify:track:t000000000000000000000") == 1
-        assert mgr.client.reorder_calls == [(0, 2, 1)]  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == [(0, 2, 1)]
 
     def test_clamps_at_boundaries(self, mgr: PlaylistManager) -> None:
         assert mgr.move_up(PLAYLIST, 0) == 0
         assert mgr.move_down(PLAYLIST, 4) == 4
-        assert mgr.client.reorder_calls == []  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == []
 
 
 class TestMoveToEnds:
     def test_to_top(self, mgr: PlaylistManager) -> None:
         assert mgr.move_to_top(PLAYLIST, 3) == 0
-        assert mgr.client.reorder_calls == [(3, 0, 1)]  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == [(3, 0, 1)]
 
     def test_to_bottom(self, mgr: PlaylistManager) -> None:
         assert mgr.move_to_bottom(PLAYLIST, 0) == 4
-        assert mgr.client.reorder_calls == [(0, 5, 1)]  # type: ignore[attr-defined]
+        assert mgr.client.reorder_calls == [(0, 5, 1)]
 
 
 class TestTrackPosition:

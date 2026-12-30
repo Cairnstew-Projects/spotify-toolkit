@@ -66,7 +66,7 @@ def manager() -> PlaylistManager:
         p2: [],
     }
     fake = _FakeClient(playlists, tracks)
-    return PlaylistManager(fake)  # type: ignore[arg-type]
+    return PlaylistManager(fake)
 
 
 def test_export_playlists_returns_dicts_with_loaded_tracks(manager: PlaylistManager) -> None:

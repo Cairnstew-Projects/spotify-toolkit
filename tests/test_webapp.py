@@ -96,7 +96,7 @@ def test_load_snapshot_reports_shared_guard_cooldown_without_api_call() -> None:
     guard = RateLimitGuard()
     guard.record_429(180, reason="QUOTA_EXCEEDED")
     fake = _Fake()
-    manager = PlaylistManager(fake, rate_limit=guard)  # type: ignore[arg-type]
+    manager = PlaylistManager(fake, rate_limit=guard)
 
     snapshot = load_snapshot(manager)
 

@@ -215,11 +215,8 @@ class ArtworkCache:
     def _cached_path(self, digest: str) -> Path | None:
         for extension in _IMAGE_EXTENSIONS:
             candidate = self._dir / f"{digest}{extension}"
-            try:
-                if candidate.is_file() and candidate.stat().st_size > 0:
-                    return candidate
-            except OSError:
-                continue
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate
         return None
 
     def _store(self, digest: str, data: bytes, extension: str) -> Path:
@@ -233,8 +230,14 @@ class ArtworkCache:
         except BaseException:
             try:
                 os.unlink(tmp_name)
-            except OSError:
-                pass
+            except OSError as cleanup_exc:
+                log_event(
+                    _ART_LOG,
+                    "artwork.cache_cleanup_failed",
+                    level="WARNING",
+                    path=tmp_name,
+                    error=str(cleanup_exc),
+                )
             raise
         return target
 

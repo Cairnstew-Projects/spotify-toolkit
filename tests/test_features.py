@@ -50,7 +50,7 @@ class _FakeClient:
 class TestDedupe:
     def test_removes_duplicates_keeping_first(self) -> None:
         fake = _FakeClient([TRACK_A, TRACK_B, TRACK_A, TRACK_B, TRACK_A])
-        mgr = PlaylistManager(fake)  # type: ignore[arg-type]
+        mgr = PlaylistManager(fake)
 
         removed = mgr.dedupe(PLAYLIST_ID)
 
@@ -60,7 +60,7 @@ class TestDedupe:
 
     def test_no_write_when_already_unique(self) -> None:
         fake = _FakeClient([TRACK_A, TRACK_B])
-        mgr = PlaylistManager(fake)  # type: ignore[arg-type]
+        mgr = PlaylistManager(fake)
 
         assert mgr.dedupe(PLAYLIST_ID) == 0
         assert fake.replaced == []
@@ -82,7 +82,7 @@ class TestReplaceTracks:
     def test_chunks_more_than_100_tracks(self) -> None:
         ids = [f"t{i:021d}" for i in range(150)]
         fake = _ReplaceFakeClient()
-        mgr = PlaylistManager(fake)  # type: ignore[arg-type]
+        mgr = PlaylistManager(fake)
 
         mgr.replace_tracks(PLAYLIST_ID, ids)
 
@@ -93,7 +93,7 @@ class TestReplaceTracks:
 
     def test_clear_uses_empty_replace(self) -> None:
         fake = _ReplaceFakeClient()
-        mgr = PlaylistManager(fake)  # type: ignore[arg-type]
+        mgr = PlaylistManager(fake)
 
         mgr.replace_tracks(PLAYLIST_ID, [])
 
@@ -166,7 +166,7 @@ class TestPlaylistErrors:
     def _manager(self, error: Exception) -> tuple[PlaylistManager, _PlaylistErrorClient]:
         client = _PlaylistErrorClient(error)
         manager = PlaylistManager(
-            client,  # type: ignore[arg-type]
+            client,
             rate_limit=RateLimitGuard(enabled=False),
         )
         return manager, client
