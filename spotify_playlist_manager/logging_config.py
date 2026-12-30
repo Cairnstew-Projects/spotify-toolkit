@@ -44,6 +44,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .paths import xdg_dir
+
 # ---------------------------------------------------------------------------
 # Sensitive-data patterns
 # ---------------------------------------------------------------------------
@@ -383,10 +385,11 @@ def log_event(
 
 def _xdg_state_dir() -> Path:
     """Return ``$XDG_STATE_HOME/spotify-playlist-manager/logs``."""
-    base = os.environ.get("XDG_STATE_HOME", "")
-    if not base:
-        base = os.path.join(os.path.expanduser("~"), ".local", "state")
-    return Path(base) / "spotify-playlist-manager" / "logs"
+    return (
+        xdg_dir("XDG_STATE_HOME", (".local", "state"))
+        / "spotify-playlist-manager"
+        / "logs"
+    )
 
 
 def default_log_path() -> Path:

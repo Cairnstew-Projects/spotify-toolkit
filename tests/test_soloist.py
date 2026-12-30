@@ -142,6 +142,30 @@ def test_setup_api_key_times_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         setup_api_key("spak_abc", data_dir=tmp_path / "data", binary="/fake/soloist")
 
 
+def test_setup_api_key_redacts_key_in_failure_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    key = "spak_secret_key_value"
+    events: list[dict] = []
+
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args[0], 1, stdout="", stderr=f"invalid key {key}"
+        )
+
+    def capture(logger, event, **fields):
+        events.append({"event": event, **fields})
+
+    monkeypatch.setattr(soloist_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(soloist_mod, "log_event", capture)
+    with pytest.raises(SoloistError) as excinfo:
+        setup_api_key(key, data_dir=tmp_path / "data", binary="/fake/soloist")
+
+    assert key not in str(excinfo.value)
+    assert "[REDACTED]" in str(excinfo.value)
+    assert all(key not in str(event) for event in events)
+
+
 def test_daemon_start_discover_ctl_and_stop(tmp_path: Path) -> None:
     state_file = tmp_path / "state.json"
     state_file.write_text(json.dumps(STATE), encoding="utf-8")

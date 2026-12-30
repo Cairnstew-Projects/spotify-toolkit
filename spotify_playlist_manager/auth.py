@@ -37,6 +37,7 @@ from spotipy.oauth2 import CacheFileHandler
 
 from .errors import AuthenticationError, ConfigurationError
 from .logging_config import log_event
+from .paths import configured_path
 
 _AUTH_LOG = logging.getLogger("spotify_playlist_manager.auth")
 
@@ -82,12 +83,9 @@ def default_cache_path() -> Path:
     under ``$XDG_CACHE_HOME/spotify-playlist-manager/token`` (falling back to
     ``~/.cache``), independent of the current working directory.
     """
-    override = os.environ.get(ENV_CACHE_PATH, "").strip()
-    if override:
-        return Path(override).expanduser()
-    base = os.environ.get("XDG_CACHE_HOME", "").strip()
-    root = Path(base).expanduser() if base else Path.home() / ".cache"
-    return root / DEFAULT_CACHE_RELATIVE
+    return configured_path(
+        ENV_CACHE_PATH, "XDG_CACHE_HOME", DEFAULT_CACHE_RELATIVE, (".cache",)
+    )
 
 
 def _env_or_raise(name: str) -> str:
@@ -99,6 +97,27 @@ def _env_or_raise(name: str) -> str:
             "copy .env.example and fill it in."
         )
     return value
+
+
+def _ensure_private_cache_file(path: Path) -> None:
+    """Create or tighten the token cache file to owner-only permissions."""
+    try:
+        if path.exists():
+            os.chmod(path, 0o600)
+            return
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        log_event(
+            _AUTH_LOG,
+            "auth.cache_permissions_failed",
+            level="WARNING",
+            cache_path=str(path),
+            error=str(exc),
+        )
 
 
 def _cache_handler(cache_path: str | Path) -> CacheFileHandler:
@@ -119,9 +138,10 @@ def _cache_handler(cache_path: str | Path) -> CacheFileHandler:
                 _AUTH_LOG,
                 "auth.cache_permissions_failed",
                 level="WARNING",
-                cache_path=str(path),
+                cache_path=str(path.parent),
                 error=str(exc),
             )
+    _ensure_private_cache_file(path)
     return CacheFileHandler(cache_path=str(path))
 
 

@@ -27,6 +27,7 @@ from typing import Any
 from .errors import SpotifyPlaylistError
 from .logging_config import RedactionFilter, log_event
 from .models import NowPlaying, PlaybackContext, Track, cover_image_url
+from .paths import configured_path
 
 _SOLOIST_LOG = logging.getLogger("spotify_playlist_manager.soloist")
 
@@ -85,24 +86,20 @@ def find_soloist() -> str:
     return path
 
 
-def _xdg_dir(env_name: str, xdg_env: str, fallback: str) -> Path:
-    override = os.environ.get(env_name, "").strip()
-    if override:
-        return Path(override).expanduser()
-    base = os.environ.get(xdg_env, "").strip()
-    if not base:
-        base = os.path.join(os.path.expanduser("~"), *fallback.split("/"))
-    return Path(base) / "soloist"
+def _xdg_dir(env_name: str, xdg_env: str, fallback: tuple[str, ...]) -> Path:
+    return configured_path(env_name, xdg_env, "soloist", fallback)
 
 
 def default_data_dir() -> Path:
     """Soloist's Linux data dir (``$SOLOIST_DATA_DIR`` or XDG)."""
-    return _xdg_dir(ENV_SOLOIST_DATA_DIR, "XDG_DATA_HOME", ".local/share")
+    return _xdg_dir(
+        ENV_SOLOIST_DATA_DIR, "XDG_DATA_HOME", (".local", "share")
+    )
 
 
 def default_cache_dir() -> Path:
     """Soloist's Linux cache dir (``$SOLOIST_CACHE_DIR`` or XDG)."""
-    return _xdg_dir(ENV_SOLOIST_CACHE_DIR, "XDG_CACHE_HOME", ".cache")
+    return _xdg_dir(ENV_SOLOIST_CACHE_DIR, "XDG_CACHE_HOME", (".cache",))
 
 
 def _redact_args(args: list[str]) -> list[str]:
@@ -563,16 +560,17 @@ def setup_api_key(
         raise
     if result.returncode != 0:
         message = (result.stderr or result.stdout).strip()
+        safe_message = message.replace(key, "[REDACTED]") if key in message else message
         log_event(
             _SOLOIST_LOG,
             "soloist.setup_api_key_failed",
             level="ERROR",
             data_path=str(data),
             returncode=result.returncode,
-            error=message[:500],
+            error=safe_message[:500],
         )
         raise SoloistError(
-            f"soloist setup-api-key failed (code {result.returncode}): {message}"
+            f"soloist setup-api-key failed (code {result.returncode}): {safe_message}"
         )
     log_event(
         _SOLOIST_LOG,

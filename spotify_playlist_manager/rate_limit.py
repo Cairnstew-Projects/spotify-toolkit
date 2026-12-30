@@ -60,6 +60,7 @@ from typing import Any, Callable, Mapping, Protocol, TypeVar
 
 from .errors import RateLimitCooldownError
 from .logging_config import log_event
+from .paths import configured_path
 from .store_io import atomic_write_text, file_lock
 
 try:  # POSIX advisory locking (Linux/macOS); no-op fallback elsewhere.
@@ -178,13 +179,12 @@ def default_state_path() -> Path:
     process for this user shares one budget regardless of its working
     directory.
     """
-    override = os.environ.get(ENV_RATE_LIMIT_PATH, "").strip()
-    if override:
-        return Path(override).expanduser()
-    base = os.environ.get("XDG_STATE_HOME", "").strip()
-    if not base:
-        base = os.path.join(os.path.expanduser("~"), ".local", "state")
-    return Path(base) / "spotify-playlist-manager" / DEFAULT_STATE_FILENAME
+    return configured_path(
+        ENV_RATE_LIMIT_PATH,
+        "XDG_STATE_HOME",
+        Path("spotify-playlist-manager") / DEFAULT_STATE_FILENAME,
+        (".local", "state"),
+    )
 
 
 def _finite_float(value: Any) -> float | None:

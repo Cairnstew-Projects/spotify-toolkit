@@ -234,7 +234,8 @@ in
         RemainAfterExit = true;
       };
       script = ''
-        mkdir -p /run/spotify-playlist-manager
+        install -d -m 0700 /run/spotify-playlist-manager
+        umask 077
         cat > /run/spotify-playlist-manager/.env <<'EOF'
         SPOTIFY_CLIENT_ID=${cfg.credentials.clientId}
         SPOTIFY_CLIENT_SECRET=${cfg.credentials.clientSecret}
