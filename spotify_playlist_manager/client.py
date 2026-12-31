@@ -591,37 +591,46 @@ class PlaylistManager:
     # Moving / reordering single items
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    def _find_track_index(
+        tracks: list[Track],
+        ref: str,
+        track_ref: str,
+        uri: str | None = None,
+    ) -> int:
+        from .errors import TrackNotFoundError
+
+        wanted = uri if uri is not None else track_uri_from_ref(track_ref)
+        for index, track in enumerate(tracks):
+            if track.uri == wanted:
+                return index
+        raise TrackNotFoundError(f"Track {track_ref!r} is not in playlist {ref!r}")
+
     def track_position(self, ref: str, track_ref: str) -> int:
         """Return the 0-based index of the first occurrence of a track.
 
         ``track_ref`` may be any track reference form (URL / URI / bare ID).
         Raises :class:`TrackNotFoundError` if the track is not in the playlist.
         """
-        from .errors import TrackNotFoundError
-
         uri = track_uri_from_ref(track_ref)
-        for index, track in enumerate(self.tracks(ref)):
-            if track.uri == uri:
-                return index
-        raise TrackNotFoundError(f"Track {track_ref!r} is not in playlist {ref!r}")
+        return self._find_track_index(self.tracks(ref), ref, track_ref, uri)
 
-    def move_track(self, ref: str, track: int | str, new_index: int) -> int:
-        """Move a single track to ``new_index`` (0-based, final position).
-
-        ``track`` may be an integer index or any track reference form; when a
-        reference is given its current position is looked up first. Returns
-        the index the track ended up at after clamping.
-
-        The Spotify API computes ``insert_before`` differently depending on
-        direction (a downward move targets ``new_index + 1`` because the item
-        is removed from the list first); this method applies that rule.
-        """
-        tracks = self.tracks(ref)
+    def _move_track_in(
+        self,
+        ref: str,
+        tracks: list[Track],
+        track: int | str,
+        new_index: int,
+    ) -> int:
         total = len(tracks)
         if total == 0:
             return 0
 
-        old_index = track if isinstance(track, int) else self.track_position(ref, track)
+        old_index = (
+            track
+            if isinstance(track, int)
+            else self._find_track_index(tracks, ref, track)
+        )
         # Clamp to valid range.
         old_index = max(0, min(old_index, total - 1))
         new_index = max(0, min(new_index, total - 1))
@@ -637,14 +646,32 @@ class PlaylistManager:
         )
         return new_index
 
+    def move_track(self, ref: str, track: int | str, new_index: int) -> int:
+        """Move a single track to ``new_index`` (0-based, final position).
+
+        ``track`` may be an integer index or any track reference form; when a
+        reference is given its current position is looked up first. Returns
+        the index the track ended up at after clamping.
+
+        The Spotify API computes ``insert_before`` differently depending on
+        direction (a downward move targets ``new_index + 1`` because the item
+        is removed from the list first); this method applies that rule.
+        """
+        return self._move_track_in(ref, self.tracks(ref), track, new_index)
+
     def move_up(self, ref: str, track: int | str, amount: int = 1) -> int:
         """Move a track earlier in the playlist by ``amount`` slots.
 
         ``track`` may be an index or any track reference form. Returns the
         new index.
         """
-        index = track if isinstance(track, int) else self.track_position(ref, track)
-        return self.move_track(ref, index, index - max(amount, 0))
+        tracks = self.tracks(ref)
+        index = (
+            track
+            if isinstance(track, int)
+            else self._find_track_index(tracks, ref, track)
+        )
+        return self._move_track_in(ref, tracks, index, index - max(amount, 0))
 
     def move_down(self, ref: str, track: int | str, amount: int = 1) -> int:
         """Move a track later in the playlist by ``amount`` slots.
@@ -652,8 +679,13 @@ class PlaylistManager:
         ``track`` may be an index or any track reference form. Returns the
         new index.
         """
-        index = track if isinstance(track, int) else self.track_position(ref, track)
-        return self.move_track(ref, index, index + max(amount, 0))
+        tracks = self.tracks(ref)
+        index = (
+            track
+            if isinstance(track, int)
+            else self._find_track_index(tracks, ref, track)
+        )
+        return self._move_track_in(ref, tracks, index, index + max(amount, 0))
 
     def move_to_top(self, ref: str, track: int | str) -> int:
         """Move a track to the top of the playlist. Returns the new index (0)."""
@@ -664,8 +696,8 @@ class PlaylistManager:
 
         Returns its new index (the last position).
         """
-        last = len(self.tracks(ref)) - 1
-        return self.move_track(ref, track, last)
+        tracks = self.tracks(ref)
+        return self._move_track_in(ref, tracks, track, len(tracks) - 1)
 
     # ------------------------------------------------------------------ #
     # Finding tracks

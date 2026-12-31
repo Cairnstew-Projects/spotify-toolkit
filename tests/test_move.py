@@ -32,8 +32,10 @@ class _FakeClient:
     def __init__(self, track_ids: list[str]) -> None:
         self._track_ids = list(track_ids)
         self.reorder_calls: list[tuple[int, int, int]] = []
+        self.track_fetches = 0
 
     def playlist_tracks(self, playlist_id, limit=50, offset=0):
+        self.track_fetches += 1
         items = []
         for tid in self._track_ids[offset : offset + limit]:
             items.append(
@@ -129,3 +131,25 @@ class TestTrackPosition:
     def test_raises_when_absent(self, mgr: PlaylistManager) -> None:
         with pytest.raises(TrackNotFoundError):
             mgr.track_position(PLAYLIST, "spotify:track:nomatch0000")
+
+
+def test_moves_fetch_playlist_tracks_once() -> None:
+    cases = [
+        ("move_track_ref", lambda m: m.move_track(
+            PLAYLIST, "spotify:track:t000000000000000000003", 1
+        )),
+        ("move_up_ref", lambda m: m.move_up(
+            PLAYLIST, "spotify:track:t000000000000000000003"
+        )),
+        ("move_down_ref", lambda m: m.move_down(
+            PLAYLIST, "spotify:track:t000000000000000000001"
+        )),
+        ("move_to_top_ref", lambda m: m.move_to_top(
+            PLAYLIST, "spotify:track:t000000000000000000003"
+        )),
+        ("move_to_bottom", lambda m: m.move_to_bottom(PLAYLIST, 0)),
+    ]
+    for label, action in cases:
+        client = _FakeClient(TRACK_IDS)
+        action(PlaylistManager(client))
+        assert client.track_fetches == 1, label
