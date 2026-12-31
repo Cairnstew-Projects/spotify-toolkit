@@ -44,10 +44,11 @@ CLI / webapp        │                    └──▶ PlaylistManager ─▶ _
 
 | Module | Responsibility |
 |---|---|
-| `auth.py` | PKCE user flow, client-credentials flow, raw token flow; token cache. |
+| `auth.py` | PKCE user flow, client-credentials flow, raw token flow; private owner-only token cache. |
 | `client.py` | `PlaylistManager` facade: playlists/tracks, create/update/rename/delete, add/remove/replace/reorder, search, playback, devices. `_ApiProxy` logs every API call and applies `RateLimitGuard`. |
-| `models.py` | `Track`, `Playlist`, `NowPlaying`, `PlaybackContext` dataclasses (`from_spotify`, `from_dict`, `to_dict`). |
+| `models.py` | `Track`, `Playlist`, `NowPlaying`, `PlaybackContext` dataclasses (`from_spotify`, `from_dict`, `to_dict`) with tolerant parsing of malformed payloads. |
 | `errors.py` | Domain exception hierarchy, including `RateLimitCooldownError`. |
+| `paths.py` | Shared XDG base-directory and env override resolution (`xdg_dir`, `configured_path`). |
 | `rate_limit.py` | Shared sliding-window pacing, 429 `Retry-After` backoff/cooldown, fail-fast max wait; disables spotipy internal 429 retries. |
 | `library.py` | Cached Web API library reads + refresh/stale fallback; the only seam UI should use for playlists/search/top tracks. |
 | `ui_cache.py` | Atomic JSON cache store with file locking; keys are UI/library payloads. |
@@ -93,15 +94,21 @@ noted:
 
 | Path | Purpose |
 |---|---|
-| `$XDG_CACHE_HOME/spotify-playlist-manager/token` | Spotipy OAuth token cache (`SPOTIFY_CACHE_PATH` overrides) |
+| `$XDG_CACHE_HOME/spotify-playlist-manager/token` | Spotipy OAuth token cache (`SPOTIFY_CACHE_PATH` overrides; owner-only `0600`) |
 | `$XDG_DATA_HOME/spotify-playlist-manager/ratings.json` | Rating history/averages (`SPM_RATINGS_DB`, `--db`) |
 | `$XDG_DATA_HOME/spotify-playlist-manager/votes.db` | SQLite vote store |
-| `$XDG_STATE_HOME/spotify-playlist-manager/ui-state.json` | Last used playlist |
-| `$XDG_STATE_HOME/spotify-playlist-manager/shuffle-plan.json` | Smart shuffle plan |
+| `$XDG_STATE_HOME/spotify-playlist-manager/ui-state.json` | Last used playlist (`SPOTIFY_UI_STATE_PATH`) |
+| `$XDG_STATE_HOME/spotify-playlist-manager/shuffle-plan.json` | Smart shuffle plan (`SPM_SHUFFLE_STATE_PATH`) |
 | `$XDG_STATE_HOME/spotify-playlist-manager/rate-limit.json` | Shared pacing/cooldown state (`SPOTIFY_RATE_LIMIT_PATH`) |
 | `$XDG_STATE_HOME/spotify-playlist-manager/logs/spm.log` | Rotating structured JSON log |
 | `$XDG_CACHE_HOME/spotify-playlist-manager/ui-cache.json` | Library/UI response cache (`SPM_UI_CACHE_PATH`) |
 | `$XDG_CACHE_HOME/spotify-playlist-manager/artwork/` | Local artwork files (`SPM_ARTWORK_CACHE_DIR`) |
+
+XDG-based paths resolve through `paths.py`: an explicit override variable
+wins, then the matching XDG variable, then the `~` fallback; empty values are
+ignored and `~` is expanded. The OAuth token cache is created or tightened to
+`0600` (new parent directories are `0700`); a symlink at the token path is
+removed and logged (`auth.cache_symlink_removed`) rather than followed.
 
 ## Nix outputs
 
@@ -123,7 +130,9 @@ noted:
 - `tests/` is offline and deterministic: fake `PlaylistManager`/Soloist/cache
   fixtures, no credentials or network. `tests/test_library.py` covers library
   cache TTL/refresh/stale fallback and cache maintenance; `tests/test_ui.py`
-  covers the JSON surface and smart shuffle cache reuse.
+  covers the JSON surface and smart shuffle cache reuse; `tests/test_paths.py`
+  covers XDG/override resolution and `tests/test_auth.py` covers token cache
+  permissions.
 - `scripts/webui.sh` manages a local NiceGUI instance; `scripts/verify_moves_live.py`
   is an explicit live helper; `examples/feature_tour.py` runs offline against
   `fake_spotify.py`.

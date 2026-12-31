@@ -189,7 +189,7 @@ Every line is one JSON object:
 | `soloist` | `soloist.start` / `soloist.started`, `soloist.ready`, `soloist.exited`, `soloist.stop`, `soloist.ctl` (controls at INFO; `now`/`status` at DEBUG), `soloist.ctl_failed`, `soloist.setup_api_key` |
 | `api` / `user` | every Web API call (`GET ...`) and user mutation/playback control (`playback.*`, `playlist.*`, `tracks.*`) |
 | `ui_state` | `ui_state.loaded`, `ui_state.last_playlist_set`, `ui_state.saved`, load/save warnings |
-| `auth` / `rate_limit` | `auth.init`, `auth.pkce_init` (cache path + existence), `auth.credentials_init`, `auth.token_used`, `rate_limit.rate_limited` / `rate_limit.quota_exceeded`, `rate_limit.wait` (DEBUG) |
+| `auth` / `rate_limit` | `auth.init`, `auth.pkce_init` (cache path + existence), `auth.credentials_init`, `auth.token_used`, `auth.cache_symlink_removed` / `auth.cache_permissions_failed` (warnings), `rate_limit.rate_limited` / `rate_limit.quota_exceeded`, `rate_limit.wait` (DEBUG) |
 | `ratings` / `votes` / `export` | `rating.set`, `rating.removed`, `rating.playlist_sync`, `votes.upvote`, `votes.apply`, `export.start` / `export.fetched` / `export.written` |
 | `playback` | live watcher changes (`playback.started`, `playback.track_changed`, `playback.paused`, `playback.resumed`, `playback.quota_exceeded`) |
 | `webapp` | `webapp.start` / `webapp.stop`, `webapp.page_load`, `webapp.refresh`, `webapp.idle` / `webapp.resumed`, `webapp.play_requested`, `webapp.rating_saved`, `webapp.sync_done` |
@@ -390,19 +390,28 @@ The module sets `SOLOIST_BINARY`/`SOLOIST_DATA_DIR` for the MPRIS service and
 `spotify` wrapper, and passes `PIPEWIRE_CONFIG_DIR` + `LD_LIBRARY_PATH` to the
 Soloist service so its bundled audio driver can open PipeWire on NixOS.
 
+When `envFile` is unset and individual `credentials.*` options are supplied,
+the module writes `/run/spotify-playlist-manager/.env` in a `0700` directory
+with mode `0600` (under `umask 077`).
+
 ### State and cache files
 
 | Path | Purpose |
 |---|---|
-| `${XDG_CACHE_HOME}/spotify-playlist-manager/token` | Spotipy OAuth token cache |
+| `${XDG_CACHE_HOME}/spotify-playlist-manager/token` | Spotipy OAuth token cache (owner-only `0600`; override `SPOTIFY_CACHE_PATH`) |
 | `${XDG_DATA_HOME}/spotify-playlist-manager/ratings.json` | Rating history/averages (override `SPM_RATINGS_DB`) |
-| `${XDG_STATE_HOME}/spotify-playlist-manager/ui-state.json` | Last used playlist (`last_playlist_id`) |
+| `${XDG_STATE_HOME}/spotify-playlist-manager/ui-state.json` | Last used playlist (`last_playlist_id`; override `SPOTIFY_UI_STATE_PATH`) |
+| `${XDG_STATE_HOME}/spotify-playlist-manager/shuffle-plan.json` | Smart shuffle plan (override `SPM_SHUFFLE_STATE_PATH`) |
 | `${XDG_CACHE_HOME}/spotify-playlist-manager/ui-cache.json` | Cached `ui playlists` / `ui playlist` responses (override `SPM_UI_CACHE_PATH`) |
-| `${XDG_STATE_HOME}/spotify-playlist-manager/rate-limit.json` | Shared pacing/429 cooldown state |
+| `${XDG_STATE_HOME}/spotify-playlist-manager/rate-limit.json` | Shared pacing/429 cooldown state (override `SPOTIFY_RATE_LIMIT_PATH`) |
 | `${XDG_STATE_HOME}/spotify-playlist-manager/logs/spm.log` | Structured API/event logs |
 | `${XDG_CACHE_HOME}/spotify-playlist-manager/artwork` | Cached album/playlist artwork files (override `SPM_ARTWORK_CACHE_DIR`) |
-| `${XDG_DATA_HOME}/soloist` | Soloist device identity, session, WS port files |
-| `${XDG_CACHE_HOME}/soloist` | Soloist track cache |
+| `${XDG_DATA_HOME}/soloist` | Soloist device identity, session, WS port files (override `SOLOIST_DATA_DIR`) |
+| `${XDG_CACHE_HOME}/soloist` | Soloist track cache (override `SOLOIST_CACHE_DIR`) |
+
+The OAuth token cache is created/tightened to `0600` (new parent directories
+are `0700`); a symlink at the cache path is removed and logged as
+`auth.cache_symlink_removed` rather than followed.
 
 ## Troubleshooting
 

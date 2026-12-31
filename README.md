@@ -358,7 +358,8 @@ fall back to the Spotify Web API; rating commands write the same JSON database
 as the web app and CLI.
 
 `ui playlists` includes `last_playlist_id` (persisted in
-`$XDG_STATE_HOME/spotify-playlist-manager/ui-state.json`); loading a playlist,
+`$XDG_STATE_HOME/spotify-playlist-manager/ui-state.json`; override
+`SPOTIFY_UI_STATE_PATH`); loading a playlist,
 starting playlist playback, or playing a track with `--playlist` updates it.
 The Caelestia dashboard tab uses it to open the last used playlist by default,
 and its sidebar supports filtering playlists by text/visibility plus sorting by
@@ -380,9 +381,10 @@ binary shuffle flag and does not implement Spotify's Connect `set_options`
 Smart Shuffle command, so `smart` builds a rating-weighted order of the playing
 playlist and `smart_recs` mixes in recommendations from the user's top tracks
 and highly rated songs (excluding tracks already in the playlist). Smart plans
-live in `$XDG_STATE_HOME/spotify-playlist-manager/shuffle-plan.json`; the long
-running MPRIS service keeps one track queued ahead with `soloist ctl
-add-to-queue` as tracks change, so the playlist context is preserved.
+live in `$XDG_STATE_HOME/spotify-playlist-manager/shuffle-plan.json` (override
+`SPM_SHUFFLE_STATE_PATH`); the long running MPRIS service keeps one track
+queued ahead with `soloist ctl add-to-queue` as tracks change, so the playlist
+context is preserved.
 
 Web API library reads go through `LibraryService`
 (`spotify_playlist_manager/library.py`): `ui playlists` and `ui playlist` cache
@@ -425,6 +427,8 @@ spotify-playlist-manager soloist status
 spotify-playlist-manager soloist now --json
 ```
 
+`soloist setup-api-key` error messages and logs redact the API key.
+
 The Python library exposes `SoloistDevice` (start/stop daemon, discover the
 local WebSocket endpoint, `soloist ctl` wrappers, and conversion of Soloist
 `playback_state` to `NowPlaying`), plus `soloist_status`, `setup_api_key`, and
@@ -452,6 +456,10 @@ services.spotify-playlist-manager = {
   web.port = 8080;
 };
 ```
+
+When `envFile` is unset and individual `credentials.*` options are given, the
+module writes `/run/spotify-playlist-manager/.env` in a `0700` directory with
+mode `0600` (under `umask 077`).
 
 The wrapper is also exposed as the flake package `nix build .#spotify-client`.
 The Soloist daemon needs the user's audio session; set `soloist.user = "seanc"`
@@ -600,6 +608,10 @@ device.stop()                           # kill the librespot process
 For the `"user"` flow, PKCE deliberately sends **no client secret** — the
 client id and redirect URI are enough.
 
+The OAuth token cache is kept owner-only (`0600`; newly created parent
+directories are `0700`). An existing token file is tightened to `0600`, and a
+symlink at the cache path is removed with a warning rather than followed.
+
 ## CLI
 
 ```bash
@@ -653,6 +665,7 @@ spotify_playlist_manager/
     ui_state.py  # persisted last-used-playlist UI state
     logging_config.py  # structured JSON logging with redaction
     rate_limit.py      # 429/retry pacing guard (in-memory or shared file state)
+    paths.py     # shared XDG base-directory + env override resolution
     stream.py    # ConnectDevice (librespot) + Web-API playback control
     utils.py     # reference parsing + batching
     errors.py    # exception hierarchy
