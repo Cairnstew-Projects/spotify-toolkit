@@ -180,6 +180,18 @@ class TestConnectDevice:
         device.stop()
         proc.terminate.assert_called_once()
 
+    def test_stop_reaps_process_after_forced_kill(self) -> None:
+        device = ConnectDevice(name="x", binary="/fake/librespot")
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = [subprocess.TimeoutExpired("librespot", 5), 0]
+        device._proc = proc
+        device._log_fh = mock.Mock()
+        device.stop()
+        proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
+        assert proc.wait.call_count == 2
+
     def test_wait_until_device_polls_until_found(self) -> None:
         device = ConnectDevice(name="Spm-Connect", binary="/fake/librespot")
         # First two polls return no match, third returns the device.

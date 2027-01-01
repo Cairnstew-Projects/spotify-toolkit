@@ -35,7 +35,6 @@ Usage from CLI::
 from __future__ import annotations
 
 import logging
-import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,11 +42,22 @@ from pathlib import Path
 from .client import PlaylistManager
 from .logging_config import log_event
 from .models import NowPlaying, Track
+from .paths import configured_path
 
 _VOTES_LOG = logging.getLogger("spotify_playlist_manager.votes")
 
-_DEFAULT_DB_DIR = Path("~/.local/share/spotify-playlist-manager").expanduser()
-_DEFAULT_DB_PATH = _DEFAULT_DB_DIR / "votes.db"
+ENV_VOTES_DB = "SPM_VOTES_DB"
+DEFAULT_DB_RELATIVE = Path("spotify-playlist-manager") / "votes.db"
+
+
+def default_votes_db_path() -> Path:
+    """Return the votes database path, honoring env and XDG_DATA_HOME."""
+    return configured_path(
+        ENV_VOTES_DB,
+        "XDG_DATA_HOME",
+        DEFAULT_DB_RELATIVE,
+        (".local", "share"),
+    )
 
 
 @dataclass(slots=True)
@@ -71,10 +81,10 @@ class VoteStore:
     """
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        self._path = Path(
-            db_path
-            or os.environ.get("SPM_VOTES_DB", "")
-            or _DEFAULT_DB_PATH
+        self._path = (
+            Path(db_path).expanduser()
+            if db_path
+            else default_votes_db_path()
         )
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self._path))

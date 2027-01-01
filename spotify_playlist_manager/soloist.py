@@ -28,6 +28,7 @@ from .errors import SpotifyPlaylistError
 from .logging_config import RedactionFilter, log_event
 from .models import NowPlaying, PlaybackContext, Track, cover_image_url
 from .paths import configured_path
+from .process import terminate_process
 
 _SOLOIST_LOG = logging.getLogger("spotify_playlist_manager.soloist")
 
@@ -42,6 +43,7 @@ DEFAULT_WS = "127.0.0.1:0"
 STARTUP_WAIT = 15.0
 EXIT_BUILD_EXPIRED = 10
 SETUP_API_KEY_TIMEOUT = 30.0
+MAX_API_KEY_LENGTH = 4096
 
 
 class SoloistError(SpotifyPlaylistError):
@@ -311,19 +313,13 @@ class SoloistDevice:
         """Terminate the daemon and close its log file."""
         if self._proc is not None and self._proc.poll() is None:
             pid = self._proc.pid
-            self._proc.terminate()
-            forced = False
-            try:
-                self._proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-                forced = True
+            returncode, forced = terminate_process(self._proc)
             log_event(
                 _SOLOIST_LOG,
                 "soloist.stop",
                 device_name=self.name,
                 pid=pid,
-                returncode=self._proc.returncode,
+                returncode=returncode,
                 forced_kill=forced,
             )
         elif self._proc is not None:
@@ -514,6 +510,10 @@ def setup_api_key(
     key = api_key.strip()
     if not key:
         raise SoloistError("Soloist API key is empty")
+    if len(key) > MAX_API_KEY_LENGTH:
+        raise SoloistError(
+            f"Soloist API key is too long (max {MAX_API_KEY_LENGTH} characters)"
+        )
     data = Path(data_dir).expanduser() if data_dir else default_data_dir()
     data.mkdir(parents=True, exist_ok=True)
     argv = [

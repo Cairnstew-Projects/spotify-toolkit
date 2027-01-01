@@ -11,6 +11,7 @@ import argparse
 import logging
 import sys
 import time
+from typing import TextIO
 
 from spotify_playlist_manager import PlaylistManager
 from spotify_playlist_manager.errors import SpotifyPlaylistError
@@ -597,15 +598,17 @@ def cmd_ratings_list(mgr: PlaylistManager, args: argparse.Namespace) -> None:
 
 def cmd_ratings_sync(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     from spotify_playlist_manager.ratings import RatingStore, apply_ratings, format_rating
+    from spotify_playlist_manager.library import LibraryService
 
     store = RatingStore(path=args.db)
-    result = apply_ratings(mgr, store, args.playlist, dry_run=args.dry_run)
-    if result.changed and not args.dry_run:
-        from spotify_playlist_manager.library import LibraryService
-
-        LibraryService(mgr).update_playlist_tracks(
-            result.playlist_id, result.ordered
-        )
+    library = None if args.dry_run else LibraryService(mgr)
+    result = apply_ratings(
+        mgr,
+        store,
+        args.playlist,
+        dry_run=args.dry_run,
+        library=library,
+    )
     prefix = "[dry-run] " if args.dry_run else ""
     if result.rated_count == 0:
         print("no rated tracks in this playlist yet.")
@@ -627,12 +630,45 @@ def cmd_ratings_sync(mgr: PlaylistManager, args: argparse.Namespace) -> None:
 # ── soloist ──────────────────────────────────────────────────────────────
 
 
+def _read_limited_key(stream: TextIO, limit: int) -> str:
+    """Read a stripped key without buffering unbounded whitespace."""
+    key = ""
+    pending = ""
+    overflow = False
+    started = False
+    while True:
+        chunk = stream.read(4096)
+        if not chunk:
+            return key
+        if not started:
+            chunk = chunk.lstrip()
+            if not chunk:
+                continue
+            started = True
+        body = chunk.rstrip()
+        trailing = chunk[len(body):]
+        if body:
+            if overflow or len(key) + len(pending) + len(body) > limit:
+                raise ValueError(
+                    f"Soloist API key is too long (max {limit} characters)"
+                )
+            key += pending + body
+            pending = ""
+            overflow = False
+        if trailing:
+            if not overflow and len(key) + len(pending) + len(trailing) <= limit:
+                pending += trailing
+            else:
+                overflow = True
+
+
 def cmd_soloist(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     import json as _json
     import os
     from pathlib import Path
 
     from spotify_playlist_manager.soloist import (
+        MAX_API_KEY_LENGTH,
         SoloistDevice,
         now_playing_from_soloist,
         setup_api_key,
@@ -644,11 +680,16 @@ def cmd_soloist(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     if action == "setup-api-key":
         key_file = getattr(args, "api_key_file", None)
         if key_file:
-            key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+            with Path(key_file).expanduser().open(encoding="utf-8") as handle:
+                key = _read_limited_key(handle, MAX_API_KEY_LENGTH)
         else:
             key = os.environ.get("SOLOIST_API_KEY", "").strip()
             if not key:
-                key = sys.stdin.read().strip()
+                key = _read_limited_key(sys.stdin, MAX_API_KEY_LENGTH)
+        if len(key) > MAX_API_KEY_LENGTH:
+            raise ValueError(
+                f"Soloist API key is too long (max {MAX_API_KEY_LENGTH} characters)"
+            )
         setup_api_key(key, data_dir=data_dir)
         print("Soloist API key saved.")
         return

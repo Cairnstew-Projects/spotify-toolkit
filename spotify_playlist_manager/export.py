@@ -18,6 +18,7 @@ from typing import Any
 
 from .client import PlaylistManager
 from .logging_config import log_event
+from .store_io import atomic_write_text
 
 _EXPORT_LOG = logging.getLogger("spotify_playlist_manager.export")
 
@@ -80,7 +81,9 @@ def write_export(playlists: list[dict[str, Any]], path: str | Path) -> Path:
         "playlist_count": len(playlists),
         "playlists": playlists,
     }
-    path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
+    atomic_write_text(
+        path, json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    )
     log_event(
         _EXPORT_LOG,
         "export.written",

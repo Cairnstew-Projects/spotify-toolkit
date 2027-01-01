@@ -50,6 +50,7 @@ from dataclasses import dataclass, field
 
 from .errors import SpotifyPlaylistError
 from .logging_config import RedactionFilter, log_event
+from .process import terminate_process
 
 _STREAM_LOG = logging.getLogger("spotify_playlist_manager.stream")
 
@@ -234,19 +235,13 @@ class ConnectDevice:
         was_running = self._proc is not None and self._proc.poll() is None
         if was_running:
             pid = self._proc.pid
-            self._proc.terminate()
-            forced = False
-            try:
-                self._proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-                forced = True
+            returncode, forced = terminate_process(self._proc)
             log_event(
                 _STREAM_LOG,
                 "stream.stop",
                 device_name=self.name,
                 pid=pid,
-                returncode=self._proc.returncode,
+                returncode=returncode,
                 forced_kill=forced,
             )
         elif self._proc is not None:

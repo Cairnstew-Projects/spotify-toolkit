@@ -214,6 +214,25 @@ class TestRedactionFilter:
     def test_redact_argv_empty(self) -> None:
         assert RedactionFilter.redact_argv([]) == []
 
+    def test_redaction_is_idempotent(self) -> None:
+        once = RedactionFilter._redact(
+            "args --password hunter2 client_secret=abc "
+            "access_token=Bearer xyz -k=shortkey"
+        )
+        assert "hunter2" not in once
+        assert "abc" not in once
+        assert "xyz" not in once
+        assert "shortkey" not in once
+        assert RedactionFilter._redact(once) == once
+        assert RedactionFilter._redact("-k=[REDACTED]") == "-k=[REDACTED]"
+
+    def test_placeholder_prefix_does_not_bypass_redaction(self) -> None:
+        redacted = RedactionFilter._redact(
+            "--password [REDACTED]hunter2 client_secret=[REDACTED]abc"
+        )
+        assert "hunter2" not in redacted
+        assert "abc" not in redacted
+
 
 # ---------------------------------------------------------------------------
 # StructuredJsonFormatter
@@ -281,6 +300,28 @@ class TestStructuredJsonFormatter:
         assert doc["exception"]["message"] == "bad input"
         assert "traceback" in doc["exception"]
 
+    def test_exception_secrets_are_redacted(self) -> None:
+        secret = "Bearer supersecrettoken123456"
+        try:
+            raise RuntimeError(f"failed with {secret}")
+        except RuntimeError:
+            exc_info = sys.exc_info()
+
+        record = logging.LogRecord(
+            name="spm",
+            level=logging.ERROR,
+            pathname="",
+            lineno=0,
+            msg="auth failed",
+            args=(),
+            exc_info=exc_info,
+        )
+        RedactionFilter().filter(record)
+        doc = json.loads(self.fmt.format(record))
+        assert "supersecrettoken123456" not in doc["exception"]["message"]
+        assert "[REDACTED]" in doc["exception"]["message"]
+        assert "supersecrettoken123456" not in doc["exception"]["traceback"]
+
     def test_non_serialisable_value_coerced(self) -> None:
         class Custom:
             def __str__(self) -> str:
@@ -288,6 +329,14 @@ class TestStructuredJsonFormatter:
 
         doc = self._emit("spm", "test", custom=Custom())
         assert doc["custom"] == "custom_obj"
+
+    def test_non_serialisable_value_secret_redacted(self) -> None:
+        class Custom:
+            def __str__(self) -> str:
+                return "Bearer supersecrettoken"
+
+        doc = self._emit("spm", "test", custom=Custom())
+        assert "supersecrettoken" not in doc["custom"]
 
     def test_list_and_dict_fields(self) -> None:
         doc = self._emit(
@@ -346,6 +395,25 @@ class TestHumanReadableFormatter:
         line = self.fmt.format(record)
         assert "RuntimeError" in line
         assert "boom" in line
+
+    def test_exception_secret_redacted(self) -> None:
+        try:
+            raise RuntimeError("client_secret=topsecretvalue")
+        except RuntimeError:
+            exc_info = sys.exc_info()
+
+        record = logging.LogRecord(
+            name="spotify_playlist_manager",
+            level=logging.ERROR,
+            pathname="",
+            lineno=0,
+            msg="failed",
+            args=(),
+            exc_info=exc_info,
+        )
+        line = self.fmt.format(record)
+        assert "topsecretvalue" not in line
+        assert "[REDACTED]" in line
 
 
 # ---------------------------------------------------------------------------

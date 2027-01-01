@@ -57,19 +57,28 @@ _SECRET_ARGV_FLAGS = ("--password", "--api-key", "-k")
 
 _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
     # librespot --password <value> / --password=<value>
-    re.compile(r"(?i)(--password)(\s+|=)(\S+)"),
+    re.compile(r"(?i)(--password)(\s+|=)(?!\[REDACTED\](?!\S))\S+"),
     # Spotify Soloist API keys (flag form and raw token form)
-    re.compile(r"(?i)(--api-key)(\s+|=)\S+"),
-    re.compile(r"(?i)(?<![-\w])(-k)(?:\s+|=)?\S+"),
+    re.compile(r"(?i)(--api-key)(\s+|=)(?!\[REDACTED\](?!\S))\S+"),
+    re.compile(
+        r"(?i)(?<![-\w])(-k)(?:\s++|=)?+(?!\[REDACTED\](?!\S))\S+"
+    ),
     re.compile(r"\bspak_[A-Za-z0-9_-]+"),
     # Spotify secrets in env / .env lines  —  ``client_secret=VALUE``
-    re.compile(r"(?i)(client[_-]?secret)\s*[=:]\s*\S+"),
+    re.compile(
+        r"(?i)(client[_-]?secret)\s*[=:]\s*(?!\[REDACTED\](?!\S))\S+"
+    ),
     # Refresh tokens / API keys in env or JSON-like messages.
-    re.compile(r"(?i)((?:refresh[_-]?token|api[_-]?key)\s*[=:]\s*)\S+"),
+    re.compile(
+        r"(?i)((?:refresh[_-]?token|api[_-]?key)\s*[=:]\s*)"
+        r"(?!\[REDACTED\](?!\S))\S+"
+    ),
     # ``access_token=VALUE``  or  ``access_token: VALUE``  —  value may
     # contain spaces (e.g. ``Bearer <token>``), so we use ``.+`` instead
     # of ``\S+``.
-    re.compile(r"(?i)(access[_-]?token)\s*[=:]\s*.+"),
+    re.compile(
+        r"(?i)(access[_-]?token)\s*[=:]\s*(?!\s*\[REDACTED\]\s*$).+"
+    ),
     # Bearer tokens in headers or log messages
     re.compile(r"(?i)(Bearer\s+[A-Za-z0-9\-._~+/]+=*)"),
     # Spotify PKCE / OAuth tokens (long base64 segments separated by dots)
@@ -229,7 +238,7 @@ class StructuredJsonFormatter(logging.Formatter):
             "logger": record.name,
             "component": _component_name(record.name),
             "pid": record.process or os.getpid(),
-            "event": record.getMessage(),
+            "event": RedactionFilter._redact(record.getMessage()),
         }
 
         # Attach any extra fields the caller passed via log_event(..., extra=...).
@@ -242,14 +251,18 @@ class StructuredJsonFormatter(logging.Formatter):
         if record.exc_info and record.exc_info[0] is not None:
             exc_doc: dict[str, Any] = {
                 "type": record.exc_info[0].__name__,
-                "message": str(record.exc_info[1]) if record.exc_info[1] else None,
+                "message": (
+                    RedactionFilter._redact(str(record.exc_info[1]))
+                    if record.exc_info[1]
+                    else None
+                ),
             }
             # Generate traceback text if the handler hasn't already.
             tb_text = record.exc_text
             if tb_text is None:
                 tb_text = "".join(traceback.format_exception(*record.exc_info))
             if tb_text:
-                exc_doc["traceback"] = tb_text
+                exc_doc["traceback"] = RedactionFilter._redact(tb_text)
             doc["exception"] = exc_doc
 
         return json.dumps(doc, ensure_ascii=False, default=str)
@@ -267,7 +280,9 @@ def _component_name(logger_name: str) -> str:
 
 def _json_safe(val: Any) -> Any:
     """Coerce *val* to something json.dumps can serialise."""
-    if isinstance(val, (str, int, float, bool, type(None))):
+    if isinstance(val, str):
+        return RedactionFilter._redact(val)
+    if isinstance(val, (int, float, bool, type(None))):
         return val
     if isinstance(val, (list, tuple)):
         return [_json_safe(v) for v in val]
@@ -280,10 +295,10 @@ def _json_safe(val: Any) -> Any:
     if hasattr(val, "__str__") and not isinstance(val, type):
         s = str(val)
         if s and not s.startswith("<"):
-            return s
+            return RedactionFilter._redact(s)
     if hasattr(val, "__dict__"):
         return {k: _json_safe(v) for k, v in val.__dict__.items() if not k.startswith("_")}
-    return str(val)
+    return RedactionFilter._redact(str(val))
 
 
 # ---------------------------------------------------------------------------
@@ -305,11 +320,12 @@ class HumanReadableFormatter(logging.Formatter):
         if name == "spotify_playlist_manager":
             name = "spm"
         level = record.levelname[: self._LEVEL_WIDTH].ljust(self._LEVEL_WIDTH)
-        msg = record.getMessage()
+        msg = RedactionFilter._redact(record.getMessage())
         line = f"[{ts}] {level} {name}  {msg}"
         if record.exc_info and record.exc_info[0] is not None:
             # Append a short exception line; full traceback goes to file only.
-            line += f"  ({record.exc_info[0].__name__}: {record.exc_info[1]})"
+            exception_text = RedactionFilter._redact(str(record.exc_info[1]))
+            line += f"  ({record.exc_info[0].__name__}: {exception_text})"
         return line
 
 
