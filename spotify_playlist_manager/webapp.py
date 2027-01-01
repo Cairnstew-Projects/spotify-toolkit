@@ -126,6 +126,7 @@ def load_snapshot(
     include_playlist: bool = True,
     cached_playlist: Playlist | None = None,
     library: LibraryService | None = None,
+    refresh: bool = False,
 ) -> PlaybackSnapshot:
     """Fetch current playback and (when context is a playlist) its tracks.
 
@@ -167,7 +168,8 @@ def load_snapshot(
     if include_playlist and now is not None:
         context_id = now.context_playlist_id
         if (
-            cached_playlist is not None
+            not refresh
+            and cached_playlist is not None
             and context_id
             and cached_playlist.id == context_id
         ):
@@ -181,7 +183,7 @@ def load_snapshot(
         elif context_id:
             try:
                 service = library if library is not None else LibraryService(manager)
-                playlist = service.playlist(context_id).value
+                playlist = service.playlist(context_id, refresh=refresh).value
                 log_event(
                     _WEBAPP_LOG,
                     "webapp.playlist_loaded",
@@ -806,6 +808,7 @@ def build_page(
                     manager,
                     cached_playlist=cached,
                     library=library,
+                    refresh=force_playlist,
                 )
             except Exception as exc:  # noqa: BLE001 - shown in the UI
                 snapshot = PlaybackSnapshot(error=describe_error(exc))

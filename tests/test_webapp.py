@@ -178,6 +178,24 @@ def test_load_snapshot_reuses_library_cache_and_stale_fallback(tmp_path) -> None
     failing_manager.playlist.assert_called_once_with("pl123", fetch_tracks=True)
 
 
+def test_load_snapshot_refresh_bypasses_library_cache(tmp_path) -> None:
+    playlist = Playlist(id="pl123", name="Road Trip", tracks=[_now().track])
+    updated = Playlist(id="pl123", name="Updated", tracks=[_now().track])
+    manager = MagicMock()
+    manager.now_playing.return_value = _now()
+    manager.playlist.return_value = playlist
+    library = LibraryService(
+        manager, cache_path=tmp_path / "ui-cache.json", cache_ttl=3600
+    )
+
+    load_snapshot(manager, library=library)
+    manager.playlist.return_value = updated
+    refreshed = load_snapshot(manager, library=library, refresh=True)
+
+    assert refreshed.playlist is updated
+    assert manager.playlist.call_count == 2
+
+
 def test_describe_error_walks_exception_cause() -> None:
     wrapped = PlaylistNotFoundError("not found")
     wrapped.__cause__ = _spotify_error(429, {"Retry-After": "5"})
