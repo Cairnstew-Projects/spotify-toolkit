@@ -11,6 +11,7 @@ import argparse
 import logging
 import sys
 import time
+from typing import TextIO
 
 from spotify_playlist_manager import PlaylistManager
 from spotify_playlist_manager.errors import SpotifyPlaylistError
@@ -629,6 +630,38 @@ def cmd_ratings_sync(mgr: PlaylistManager, args: argparse.Namespace) -> None:
 # ── soloist ──────────────────────────────────────────────────────────────
 
 
+def _read_limited_key(stream: TextIO, limit: int) -> str:
+    """Read a stripped key without buffering unbounded whitespace."""
+    key = ""
+    pending = ""
+    overflow = False
+    started = False
+    while True:
+        chunk = stream.read(4096)
+        if not chunk:
+            return key
+        if not started:
+            chunk = chunk.lstrip()
+            if not chunk:
+                continue
+            started = True
+        body = chunk.rstrip()
+        trailing = chunk[len(body):]
+        if body:
+            if overflow or len(key) + len(pending) + len(body) > limit:
+                raise ValueError(
+                    f"Soloist API key is too long (max {limit} characters)"
+                )
+            key += pending + body
+            pending = ""
+            overflow = False
+        if trailing:
+            if not overflow and len(key) + len(pending) + len(trailing) <= limit:
+                pending += trailing
+            else:
+                overflow = True
+
+
 def cmd_soloist(mgr: PlaylistManager, args: argparse.Namespace) -> None:
     import json as _json
     import os
@@ -646,14 +679,13 @@ def cmd_soloist(mgr: PlaylistManager, args: argparse.Namespace) -> None:
 
     if action == "setup-api-key":
         key_file = getattr(args, "api_key_file", None)
-        read_limit = MAX_API_KEY_LENGTH + 1
         if key_file:
             with Path(key_file).expanduser().open(encoding="utf-8") as handle:
-                key = handle.read(read_limit).strip()
+                key = _read_limited_key(handle, MAX_API_KEY_LENGTH)
         else:
             key = os.environ.get("SOLOIST_API_KEY", "").strip()
             if not key:
-                key = sys.stdin.read(read_limit).strip()
+                key = _read_limited_key(sys.stdin, MAX_API_KEY_LENGTH)
         if len(key) > MAX_API_KEY_LENGTH:
             raise ValueError(
                 f"Soloist API key is too long (max {MAX_API_KEY_LENGTH} characters)"

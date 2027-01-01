@@ -57,23 +57,27 @@ _SECRET_ARGV_FLAGS = ("--password", "--api-key", "-k")
 
 _SENSITIVE_PATTERNS: list[re.Pattern[str]] = [
     # librespot --password <value> / --password=<value>
-    re.compile(r"(?i)(--password)(\s+|=)(?!\[REDACTED\])\S+"),
+    re.compile(r"(?i)(--password)(\s+|=)(?!\[REDACTED\](?!\S))\S+"),
     # Spotify Soloist API keys (flag form and raw token form)
-    re.compile(r"(?i)(--api-key)(\s+|=)(?!\[REDACTED\])\S+"),
-    re.compile(r"(?i)(?<![-\w])(-k)(?:\s+|=)?(?!\[REDACTED\])\S+"),
+    re.compile(r"(?i)(--api-key)(\s+|=)(?!\[REDACTED\](?!\S))\S+"),
+    re.compile(
+        r"(?i)(?<![-\w])(-k)(?:\s++|=)?+(?!\[REDACTED\](?!\S))\S+"
+    ),
     re.compile(r"\bspak_[A-Za-z0-9_-]+"),
     # Spotify secrets in env / .env lines  —  ``client_secret=VALUE``
-    re.compile(r"(?i)(client[_-]?secret)\s*[=:]\s*(?!\[REDACTED\])\S+"),
+    re.compile(
+        r"(?i)(client[_-]?secret)\s*[=:]\s*(?!\[REDACTED\](?!\S))\S+"
+    ),
     # Refresh tokens / API keys in env or JSON-like messages.
     re.compile(
         r"(?i)((?:refresh[_-]?token|api[_-]?key)\s*[=:]\s*)"
-        r"(?!\[REDACTED\])\S+"
+        r"(?!\[REDACTED\](?!\S))\S+"
     ),
     # ``access_token=VALUE``  or  ``access_token: VALUE``  —  value may
     # contain spaces (e.g. ``Bearer <token>``), so we use ``.+`` instead
     # of ``\S+``.
     re.compile(
-        r"(?i)(access[_-]?token)\s*[=:]\s*(?!\s*\[REDACTED\]).+"
+        r"(?i)(access[_-]?token)\s*[=:]\s*(?!\s*\[REDACTED\]\s*$).+"
     ),
     # Bearer tokens in headers or log messages
     re.compile(r"(?i)(Bearer\s+[A-Za-z0-9\-._~+/]+=*)"),
@@ -291,10 +295,10 @@ def _json_safe(val: Any) -> Any:
     if hasattr(val, "__str__") and not isinstance(val, type):
         s = str(val)
         if s and not s.startswith("<"):
-            return s
+            return RedactionFilter._redact(s)
     if hasattr(val, "__dict__"):
         return {k: _json_safe(v) for k, v in val.__dict__.items() if not k.startswith("_")}
-    return str(val)
+    return RedactionFilter._redact(str(val))
 
 
 # ---------------------------------------------------------------------------

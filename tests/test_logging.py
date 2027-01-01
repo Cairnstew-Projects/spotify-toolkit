@@ -224,6 +224,14 @@ class TestRedactionFilter:
         assert "xyz" not in once
         assert "shortkey" not in once
         assert RedactionFilter._redact(once) == once
+        assert RedactionFilter._redact("-k=[REDACTED]") == "-k=[REDACTED]"
+
+    def test_placeholder_prefix_does_not_bypass_redaction(self) -> None:
+        redacted = RedactionFilter._redact(
+            "--password [REDACTED]hunter2 client_secret=[REDACTED]abc"
+        )
+        assert "hunter2" not in redacted
+        assert "abc" not in redacted
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +329,14 @@ class TestStructuredJsonFormatter:
 
         doc = self._emit("spm", "test", custom=Custom())
         assert doc["custom"] == "custom_obj"
+
+    def test_non_serialisable_value_secret_redacted(self) -> None:
+        class Custom:
+            def __str__(self) -> str:
+                return "Bearer supersecrettoken"
+
+        doc = self._emit("spm", "test", custom=Custom())
+        assert "supersecrettoken" not in doc["custom"]
 
     def test_list_and_dict_fields(self) -> None:
         doc = self._emit(
