@@ -28,8 +28,9 @@ CLI / webapp        │                    └──▶ PlaylistManager ─▶ _
   throttled (10 s active / 60 s idle in MPRIS; explicit backend `web` only when
   requested or Soloist is unreachable).
 - **Library:** `LibraryService` (`spotify_playlist_manager/library.py`) is the
-  single read seam for `playlists`, `playlist`, `search`, and `top_tracks`. It
-  wraps `UICache` (`ui_cache.py`) and:
+  single read seam for `playlists`, `playlist`, `search`, and `top_tracks`
+  (including the web app's playing-playlist view). It wraps `UICache`
+  (`ui_cache.py`) and:
   - serves fresh cache within the TTL (`playlists`/`playlist` 30 min,
     `top_tracks` 6 h, `search` 5 min);
   - fetches from the Web API on miss/expiry or `--refresh`;
