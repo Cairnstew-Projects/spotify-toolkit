@@ -268,12 +268,9 @@ def sync_playlist_ratings(
     playlist_id: str,
 ):
     """Reorder a playlist by rating and refresh the shared desktop cache."""
-    result = apply_ratings(manager, store, playlist_id)
-    if result.changed:
-        LibraryService(manager).update_playlist_tracks(
-            result.playlist_id, result.ordered
-        )
-    return result
+    return apply_ratings(
+        manager, store, playlist_id, library=LibraryService(manager)
+    )
 
 
 def build_page(

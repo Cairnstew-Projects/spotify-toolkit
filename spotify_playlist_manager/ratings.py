@@ -40,21 +40,36 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from .client import PlaylistManager
 from .logging_config import log_event
 from .models import Track
+from .paths import configured_path
 from .store_io import atomic_write_text
+
+if TYPE_CHECKING:
+    from .library import LibraryService
 
 _RATINGS_LOG = logging.getLogger("spotify_playlist_manager.ratings")
 
 ENV_RATINGS_PATH = "SPM_RATINGS_DB"
-DEFAULT_DB_PATH = (
-    Path("~/.local/share/spotify-playlist-manager/ratings.json").expanduser()
-)
+DEFAULT_DB_RELATIVE = Path("spotify-playlist-manager") / "ratings.json"
 MIN_RATING = 1
 MAX_RATING = 10
+
+
+def default_db_path() -> Path:
+    """Return the ratings database path, honoring env and XDG_DATA_HOME."""
+    return configured_path(
+        ENV_RATINGS_PATH,
+        "XDG_DATA_HOME",
+        DEFAULT_DB_RELATIVE,
+        (".local", "share"),
+    )
+
+
+DEFAULT_DB_PATH = default_db_path()
 
 
 def _validate_rating(value: Any) -> int:
@@ -215,8 +230,10 @@ class RatingStore:
     """Thread-safe, atomic JSON-backed store of song ratings."""
 
     def __init__(self, path: str | os.PathLike[str] | None = None) -> None:
-        chosen = path or os.environ.get(ENV_RATINGS_PATH) or DEFAULT_DB_PATH
-        self._path = Path(chosen).expanduser()
+        if path is not None and str(path).strip():
+            self._path = Path(path).expanduser()
+        else:
+            self._path = default_db_path()
         self._lock = threading.RLock()
         self._ratings: dict[str, Rating] = {}
         self._load()
@@ -497,6 +514,7 @@ def apply_ratings(
     playlist_id: str,
     *,
     dry_run: bool = False,
+    library: "LibraryService | None" = None,
 ) -> RatingSyncResult:
     """Reorder a Spotify playlist best-rated to worst, unrated below.
 
@@ -519,6 +537,8 @@ def apply_ratings(
             raise ValueError("Cannot reorder playlist: some tracks have no URI")
         manager.replace_tracks(playlist_id, uris)
         written = True
+        if library is not None:
+            library.update_playlist_tracks(playlist_key, ordered)
     log_event(
         _RATINGS_LOG,
         "rating.playlist_sync",

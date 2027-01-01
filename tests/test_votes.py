@@ -13,7 +13,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from spotify_playlist_manager.models import Track
-from spotify_playlist_manager.votes import VoteStore, apply_votes
+from spotify_playlist_manager.votes import (
+    VoteStore,
+    apply_votes,
+    default_votes_db_path,
+)
 
 
 def _make_track(track_id: str, name: str, artist: str = "Test Artist") -> Track:
@@ -30,6 +34,16 @@ def _make_track(track_id: str, name: str, artist: str = "Test Artist") -> Track:
 @pytest.fixture
 def tmp_store(tmp_path: Path) -> VoteStore:
     return VoteStore(db_path=tmp_path / "test.db")
+
+
+def test_default_votes_db_uses_xdg_data_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SPM_VOTES_DB", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    assert default_votes_db_path() == (
+        tmp_path / "data" / "spotify-playlist-manager" / "votes.db"
+    )
 
 
 class TestVoteStore:

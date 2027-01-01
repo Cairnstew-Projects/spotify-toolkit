@@ -813,9 +813,13 @@ class UIService:
         return {"track_id": clean, "removed": removed}
 
     def sync(self, ref: str, *, dry_run: bool = False) -> dict[str, Any]:
-        result = apply_ratings(self.manager, self.store, ref, dry_run=dry_run)
-        if result.changed and not dry_run:
-            self.library.update_playlist_tracks(result.playlist_id, result.ordered)
+        result = apply_ratings(
+            self.manager,
+            self.store,
+            ref,
+            dry_run=dry_run,
+            library=None if dry_run else self.library,
+        )
         payload = {
             "playlist_id": result.playlist_id,
             "changed": result.changed,

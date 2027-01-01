@@ -11,6 +11,7 @@ import pytest
 
 from spotify_playlist_manager import soloist as soloist_mod
 from spotify_playlist_manager.soloist import (
+    MAX_API_KEY_LENGTH,
     SoloistDevice,
     SoloistError,
     _redact_args,
@@ -131,6 +132,16 @@ def test_setup_api_key_passes_key_via_stdin(tmp_path: Path) -> None:
     assert "setup-api-key" in captured
     assert "--data-dir" in captured
     assert "spak_abc" in captured
+
+
+def test_setup_api_key_rejects_oversized_key(tmp_path: Path) -> None:
+    with pytest.raises(SoloistError, match="too long"):
+        setup_api_key(
+            "x" * (MAX_API_KEY_LENGTH + 1),
+            data_dir=tmp_path / "data",
+            binary="/fake/soloist",
+        )
+    assert not (tmp_path / "data").exists()
 
 
 def test_setup_api_key_times_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

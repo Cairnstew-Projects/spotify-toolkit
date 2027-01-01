@@ -61,13 +61,7 @@ from typing import Any, Callable, Mapping, Protocol, TypeVar
 from .errors import RateLimitCooldownError
 from .logging_config import log_event
 from .paths import configured_path
-from .store_io import atomic_write_text, file_lock
-
-try:  # POSIX advisory locking (Linux/macOS); no-op fallback elsewhere.
-    import fcntl as _fcntl
-except ImportError:  # pragma: no cover - non-POSIX platforms only
-    _fcntl = None
-fcntl = _fcntl
+from .store_io import atomic_write_text, fcntl, file_lock
 
 _RATE_LIMIT_LOG = logging.getLogger("spotify_playlist_manager.rate_limit")
 

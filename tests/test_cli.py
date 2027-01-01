@@ -242,6 +242,29 @@ def test_stream_play_requires_target_before_api_calls() -> None:
     manager.find_device.assert_not_called()
 
 
+def test_main_soloist_setup_api_key_rejects_oversized_stdin(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import io
+    import sys
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("x" * 5000))
+    code = cli_mod.main(
+        [
+            "--no-log-file",
+            "soloist",
+            "setup-api-key",
+            "--data-dir",
+            str(tmp_path / "data"),
+        ]
+    )
+    assert code == 1
+    assert "too long" in capsys.readouterr().err
+    assert not (tmp_path / "data").exists()
+
+
 def test_main_returns_error_on_exception(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

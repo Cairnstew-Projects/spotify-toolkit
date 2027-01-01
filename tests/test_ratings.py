@@ -212,6 +212,17 @@ def test_invalid_entries_are_skipped_on_load(tmp_path: Path) -> None:
     assert [r.track_id for r in store.all_ratings()] == ["good"]
 
 
+def test_default_path_uses_xdg_data_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SPM_RATINGS_DB", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    store = RatingStore()
+    assert store.path == (
+        tmp_path / "data" / "spotify-playlist-manager" / "ratings.json"
+    )
+
+
 def test_env_override_and_private_permissions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
