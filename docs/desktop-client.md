@@ -349,6 +349,9 @@ all library reads go through `LibraryService`
 - Smart shuffle reads the playing playlist and top tracks through the same
   cache, so applying a smart mode does not re-fetch the playlist or top tracks
   each time.
+- The web app's playing-playlist view also reads through `LibraryService`
+  (reusing the 30-minute cache and stale fallback), while still keeping the
+  current playlist in page state for as long as its context id is unchanged.
 
 The tab's refresh buttons pass `--refresh` to bypass the freshness check for
 the current playlist or search results. The web app's **Sync ratings** button

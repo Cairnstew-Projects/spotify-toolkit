@@ -28,7 +28,6 @@ import spotipy
 
 from .client import PlaylistManager
 from .library import LibraryService
-from .live import current_playlist
 from .logging_config import default_log_path, log_event, setup_logging
 from .models import NowPlaying, Playlist, Track
 from .rate_limit import RateLimitGuard, retry_after_seconds
@@ -126,6 +125,8 @@ def load_snapshot(
     *,
     include_playlist: bool = True,
     cached_playlist: Playlist | None = None,
+    library: LibraryService | None = None,
+    refresh: bool = False,
 ) -> PlaybackSnapshot:
     """Fetch current playback and (when context is a playlist) its tracks.
 
@@ -167,7 +168,8 @@ def load_snapshot(
     if include_playlist and now is not None:
         context_id = now.context_playlist_id
         if (
-            cached_playlist is not None
+            not refresh
+            and cached_playlist is not None
             and context_id
             and cached_playlist.id == context_id
         ):
@@ -178,9 +180,17 @@ def load_snapshot(
                 level="DEBUG",
                 playlist_id=context_id,
             )
-        else:
+        elif context_id:
             try:
-                playlist = current_playlist(manager, now=now, fetch_tracks=True)
+                service = library if library is not None else LibraryService(manager)
+                playlist = service.playlist(context_id, refresh=refresh).value
+                log_event(
+                    _WEBAPP_LOG,
+                    "webapp.playlist_loaded",
+                    level="DEBUG",
+                    playlist_id=playlist.id,
+                    track_count=len(playlist.tracks),
+                )
             except Exception as exc:  # noqa: BLE001 - surfaced in the UI
                 error = describe_error(exc)
                 log_event(
@@ -286,6 +296,8 @@ def build_page(
 ):
     """Register the NiceGUI page (imports NiceGUI lazily)."""
     from nicegui import context, run, ui
+
+    library = LibraryService(manager)
 
     def capture_client():
         """Grab the current NiceGUI client before an awaited operation."""
@@ -792,7 +804,11 @@ def build_page(
             )
             try:
                 snapshot = await run.io_bound(
-                    load_snapshot, manager, cached_playlist=cached
+                    load_snapshot,
+                    manager,
+                    cached_playlist=cached,
+                    library=library,
+                    refresh=force_playlist,
                 )
             except Exception as exc:  # noqa: BLE001 - shown in the UI
                 snapshot = PlaybackSnapshot(error=describe_error(exc))

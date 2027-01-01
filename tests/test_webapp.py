@@ -8,6 +8,7 @@ import spotipy
 
 from spotify_playlist_manager import PlaylistManager
 from spotify_playlist_manager.errors import PlaylistNotFoundError
+from spotify_playlist_manager.library import LibraryService
 from spotify_playlist_manager.models import NowPlaying, PlaybackContext, Playlist, Track
 from spotify_playlist_manager.rate_limit import RateLimitGuard
 from spotify_playlist_manager.webapp import (
@@ -40,13 +41,14 @@ def _spotify_error(status: int, headers: dict | None = None) -> spotipy.SpotifyE
     return spotipy.SpotifyException(status, -1, "error", headers=headers or {})
 
 
-def test_load_snapshot_returns_now_and_playlist() -> None:
+def test_load_snapshot_returns_now_and_playlist(tmp_path) -> None:
     playlist = Playlist(id="pl123", name="Road Trip", tracks=[_now().track])
     manager = MagicMock()
     manager.now_playing.return_value = _now()
     manager.playlist.return_value = playlist
+    library = LibraryService(manager, cache_path=tmp_path / "ui-cache.json")
 
-    snapshot = load_snapshot(manager)
+    snapshot = load_snapshot(manager, library=library)
 
     assert snapshot.now is not None
     assert snapshot.playlist is playlist
@@ -128,14 +130,70 @@ def _spotify_error_with_reason(status: int, reason: str, headers: dict) -> Excep
     )
 
 
-def test_playlist_failure_keeps_now_playing() -> None:
+def test_playlist_failure_keeps_now_playing(tmp_path) -> None:
     manager = MagicMock()
     manager.now_playing.return_value = _now()
     manager.playlist.side_effect = PlaylistNotFoundError("not found")
-    snapshot = load_snapshot(manager)
+    library = LibraryService(manager, cache_path=tmp_path / "ui-cache.json")
+    snapshot = load_snapshot(manager, library=library)
     assert snapshot.now is not None
     assert snapshot.playlist is None
     assert "not found" in snapshot.error
+
+
+def test_load_snapshot_reuses_library_cache_and_stale_fallback(tmp_path) -> None:
+    playlist = Playlist(id="pl123", name="Road Trip", tracks=[_now().track])
+    manager = MagicMock()
+    manager.now_playing.return_value = _now()
+    manager.playlist.return_value = playlist
+    cache_path = tmp_path / "ui-cache.json"
+
+    seeded = load_snapshot(
+        manager,
+        library=LibraryService(manager, cache_path=cache_path, cache_ttl=0),
+    )
+    assert seeded.playlist is playlist
+
+    fresh_manager = MagicMock()
+    fresh_manager.now_playing.return_value = _now()
+    cached = load_snapshot(
+        fresh_manager,
+        library=LibraryService(fresh_manager, cache_path=cache_path, cache_ttl=3600),
+    )
+    assert cached.playlist is not None
+    assert [track.id for track in cached.playlist.tracks] == ["t1"]
+    assert cached.error == ""
+    fresh_manager.playlist.assert_not_called()
+
+    failing_manager = MagicMock()
+    failing_manager.now_playing.return_value = _now()
+    failing_manager.playlist.side_effect = RuntimeError("quota cooldown")
+    stale = load_snapshot(
+        failing_manager,
+        library=LibraryService(failing_manager, cache_path=cache_path, cache_ttl=0),
+    )
+    assert stale.playlist is not None
+    assert stale.playlist.id == "pl123"
+    assert stale.error == ""
+    failing_manager.playlist.assert_called_once_with("pl123", fetch_tracks=True)
+
+
+def test_load_snapshot_refresh_bypasses_library_cache(tmp_path) -> None:
+    playlist = Playlist(id="pl123", name="Road Trip", tracks=[_now().track])
+    updated = Playlist(id="pl123", name="Updated", tracks=[_now().track])
+    manager = MagicMock()
+    manager.now_playing.return_value = _now()
+    manager.playlist.return_value = playlist
+    library = LibraryService(
+        manager, cache_path=tmp_path / "ui-cache.json", cache_ttl=3600
+    )
+
+    load_snapshot(manager, library=library)
+    manager.playlist.return_value = updated
+    refreshed = load_snapshot(manager, library=library, refresh=True)
+
+    assert refreshed.playlist is updated
+    assert manager.playlist.call_count == 2
 
 
 def test_describe_error_walks_exception_cause() -> None:

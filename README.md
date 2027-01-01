@@ -398,7 +398,9 @@ stale cached payload instead of hanging. `smart`/`smart_recs` shuffle and
 `ui sync` reuse/update the same cache; CLI playlist edits (`add`, `remove`,
 `move`, `up`, `down`, `create`, `delete`, `votes apply`), `ratings sync`,
 and the web app's **Sync ratings** action invalidate or refresh the affected
-cached entries so the desktop tab does not show stale data. Long 429
+cached entries so the desktop tab does not show stale data. The web app also
+reads its playing-playlist view through `LibraryService`, reusing the same
+cache and stale fallback across restarts. Long 429
 cooldowns fail fast with the retry time rather than
 blocking the UI process.
 
