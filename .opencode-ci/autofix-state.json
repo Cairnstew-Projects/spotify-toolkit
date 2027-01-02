@@ -204,7 +204,9 @@
         {
           "issue": 18,
           "at": "2027-01-02T07:52:44.850469108Z",
-          "outcome": "pending"
+          "outcome": "merged",
+          "sha": "9d3c69e6cbc5c0e9271929f11622dfd2918c0633",
+          "ci": "green"
         }
       ]
     },
@@ -603,6 +605,14 @@
       "fingerprint": "pr-18",
       "issue": 18,
       "at": "2027-01-02T07:52:44.850469108Z"
+    },
+    {
+      "type": "merge",
+      "fingerprint": "pr-18",
+      "issue": 18,
+      "at": "2027-01-02T08:00:08.99894183Z",
+      "sha": "9d3c69e6cbc5c0e9271929f11622dfd2918c0633",
+      "ci": "green"
     }
   ]
 }
