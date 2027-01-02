@@ -46,7 +46,7 @@ from .client import PlaylistManager
 from .logging_config import log_event
 from .models import Track
 from .paths import configured_path
-from .store_io import atomic_write_text
+from .store_io import atomic_write_text, file_lock
 
 if TYPE_CHECKING:
     from .library import LibraryService
@@ -236,6 +236,7 @@ class RatingStore:
             self._path = default_db_path()
         self._lock = threading.RLock()
         self._ratings: dict[str, Rating] = {}
+        self._disk_signature: tuple[int, int, int] | None = None
         self._load()
 
     @property
@@ -245,6 +246,7 @@ class RatingStore:
     def get(self, track_id: str) -> Rating | None:
         """Return the stored :class:`Rating` for *track_id*, or None."""
         with self._lock:
+            self._refresh_locked()
             return self._ratings.get(track_id)
 
     def get_rating(self, track_id: str) -> float | None:
@@ -290,7 +292,8 @@ class RatingStore:
         )
         event_metadata.setdefault("source", source)
         event_metadata.setdefault("rated_at_epoch", now_dt.timestamp())
-        with self._lock:
+        with self._lock, self._file_lock():
+            self._refresh_locked()
             existing = self._ratings.get(track_id)
             history = list(existing.history) if existing else []
             history.append(
@@ -322,7 +325,8 @@ class RatingStore:
 
     def remove(self, track_id: str) -> bool:
         """Delete a rating. Returns True when one existed."""
-        with self._lock:
+        with self._lock, self._file_lock():
+            self._refresh_locked()
             if track_id not in self._ratings:
                 log_event(
                     _RATINGS_LOG,
@@ -338,7 +342,10 @@ class RatingStore:
 
     def all_ratings(self, limit: int | None = None) -> list[Rating]:
         """All ratings, most recently updated first."""
-        return self._ordered(self._ratings.values(), limit)
+        with self._lock:
+            self._refresh_locked()
+            ratings = list(self._ratings.values())
+        return self._ordered(ratings, limit)
 
     def ratings_for_tracks(
         self,
@@ -348,6 +355,7 @@ class RatingStore:
         """Ratings for the given track ids only, most recently updated first."""
         wanted = {track_id for track_id in track_ids if track_id}
         with self._lock:
+            self._refresh_locked()
             selected = [
                 rating
                 for track_id, rating in self._ratings.items()
@@ -370,11 +378,50 @@ class RatingStore:
 
     def __len__(self) -> int:
         with self._lock:
+            self._refresh_locked()
             return len(self._ratings)
 
     # -- Persistence ------------------------------------------------------
 
+    def _ensure_private_parent(self) -> None:
+        parent = self._path.parent
+        if parent.exists():
+            return
+        parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(parent, stat.S_IRWXU)
+        except OSError:
+            pass
+
+    def _file_lock(self):
+        try:
+            self._ensure_private_parent()
+        except OSError as exc:
+            log_event(
+                _RATINGS_LOG,
+                "ratings.save_failed",
+                level="ERROR",
+                path=str(self._path),
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            raise
+        lock_path = self._path.with_name(self._path.name + ".lock")
+        return file_lock(lock_path)
+
+    def _stat_signature(self) -> tuple[int, int, int] | None:
+        try:
+            info = self._path.stat()
+        except OSError:
+            return None
+        return (info.st_mtime_ns, info.st_size, info.st_ctime_ns)
+
+    def _refresh_locked(self) -> None:
+        if self._stat_signature() != self._disk_signature:
+            self._load()
+
     def _load(self) -> None:
+        signature = self._stat_signature()
         try:
             raw = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -384,6 +431,8 @@ class RatingStore:
                 level="DEBUG",
                 path=str(self._path),
             )
+            self._ratings = {}
+            self._disk_signature = None
             return
         except OSError as exc:
             log_event(
@@ -392,6 +441,7 @@ class RatingStore:
                 path=str(self._path),
                 error=str(exc),
             )
+            self._disk_signature = signature
             return
 
         try:
@@ -402,6 +452,7 @@ class RatingStore:
                 "ratings.corrupt",
                 path=str(self._path),
             )
+            self._disk_signature = signature
             return
 
         entries = document.get("ratings") if isinstance(document, dict) else None
@@ -413,6 +464,7 @@ class RatingStore:
                 path=str(self._path),
                 document_type=type(document).__name__,
             )
+            self._disk_signature = signature
             return
         loaded: dict[str, Rating] = {}
         skipped = 0
@@ -426,6 +478,7 @@ class RatingStore:
                 skipped += 1
                 continue
         self._ratings = loaded
+        self._disk_signature = signature
         log_event(
             _RATINGS_LOG,
             "ratings.loaded",
@@ -437,14 +490,7 @@ class RatingStore:
 
     def _save(self) -> None:
         try:
-            parent = self._path.parent
-            if not parent.exists():
-                parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    os.chmod(parent, stat.S_IRWXU)
-                except OSError:
-                    pass
-
+            self._ensure_private_parent()
             document = {
                 "version": 2,
                 "ratings": {
@@ -454,6 +500,7 @@ class RatingStore:
             }
             payload = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
             atomic_write_text(self._path, payload)
+            self._disk_signature = self._stat_signature()
         except OSError as exc:
             log_event(
                 _RATINGS_LOG,
