@@ -304,3 +304,51 @@ class TestApplyRatings:
         result = apply_ratings(manager, store, "pl1")
         assert result.changed is False
         manager.replace_tracks.assert_not_called()
+
+
+def test_store_sees_and_preserves_ratings_written_by_other_instances(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ratings.json"
+    first = RatingStore(path)
+    long_lived = RatingStore(path)
+
+    first.set_rating(TRACK, 8)
+    assert long_lived.get_rating(TRACK.id) == 8
+    assert [entry.track_id for entry in long_lived.all_ratings()] == [TRACK.id]
+
+    other = Track(id="secondTrack12345678901", name="Other")
+    long_lived.set_rating(other, 9)
+    reloaded = RatingStore(path)
+    assert reloaded.get_rating(TRACK.id) == 8
+    assert reloaded.get_rating(other.id) == 9
+
+
+def test_store_merges_history_and_removals_across_instances(tmp_path: Path) -> None:
+    path = tmp_path / "ratings.json"
+    desktop = RatingStore(path)
+    webapp = RatingStore(path)
+
+    desktop.set_rating(TRACK, 3)
+    desktop.set_rating(TRACK, 9)
+    webapp.set_rating(TRACK, 6)
+
+    reloaded = RatingStore(path)
+    entry = reloaded.get(TRACK.id)
+    assert entry is not None
+    assert [event.rating for event in entry.history] == [3, 9, 6]
+
+    other = Track(id="secondTrack12345678901", name="Other")
+    desktop.set_rating(other, 7)
+    assert webapp.remove(TRACK.id) is True
+    final = RatingStore(path)
+    assert final.get(TRACK.id) is None
+    assert final.get_rating(other.id) == 7
+
+
+def test_store_creates_private_parent_and_lock_file(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "ratings.json"
+    RatingStore(path).set_rating(TRACK, 5)
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert (path.parent / "ratings.json.lock").stat().st_mode & 0o777 == 0o600

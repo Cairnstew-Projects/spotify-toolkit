@@ -281,7 +281,10 @@ and the rating source.
 
 Ratings are stored in a clean, human-readable JSON database at
 `~/.local/share/spotify-playlist-manager/ratings.json` (override with
-`SPM_RATINGS_DB` or `--db`) keyed by Spotify track id:
+`SPM_RATINGS_DB` or `--db`) keyed by Spotify track id. The store reloads
+external edits and serializes writes with a sibling lock file, so the
+long-running web app, the Caelestia tab and CLI commands see each other's
+ratings without overwriting them:
 
 ```json
 {

@@ -59,7 +59,7 @@ CLI / webapp        │                    └──▶ PlaylistManager ─▶ _
 | `soloist.py` | Spotify Soloist daemon lifecycle, `ctl` wrappers, WebSocket discovery, `NowPlaying` conversion. |
 | `mpris.py` | MPRIS D-Bus bridge with `SoloistBackend`, `WebApiBackend`, and auto-switching backend. |
 | `live.py` / `player.py` | Playback watchers, current-playlist lookup; `player.py` is a compatibility shim. |
-| `ratings.py` | Atomic JSON rating history/averages, `apply_ratings` playlist sort. |
+| `ratings.py` | Atomic JSON rating history/averages with cross-process reload/locking, `apply_ratings` playlist sort. |
 | `votes.py` | Local SQLite vote store and vote-based playlist ordering. |
 | `artwork.py` | Local artwork cache (`file://` URIs) for MPRIS/UI/Caelestia. |
 | `theme.py` | Caelestia/flat palette parsing and web CSS generation. |
